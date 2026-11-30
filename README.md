@@ -602,8 +602,21 @@ runtime supports it.
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
 "LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
 "Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
+`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway | chatgpt-plan | claude-code`), `ARTEX_LLM_MODEL`,
 `ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`.
+
+**Subscription LLM profiles (experimental):** ARTEX supports `chatgpt-plan`
+(ChatGPT sign-in) and `claude-code` (installed Claude Code CLI). Configure
+profiles in **System → LLM**, choose a model and effort, and enable the pool
+to use another profile after a recognized subscription usage-limit error.
+Provider policy refusals are terminal.
+
+The default Docker image omits Claude Code. For a checkout-built Compose
+image, set `ARTEX_WITH_CLAUDE_CODE=1` in `.env` before building. See the
+[Claude Code provider guide](docs/claude-code-provider.md) for login commands,
+model selection, and persistence. ChatGPT sign-in uses a loopback callback
+on the ARTEX host; its credentials are encrypted under `ARTEX_JWT_KEY_DIR`
+and stored separately from Claude's login volume.
 
 **Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
 `https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
@@ -955,7 +968,10 @@ cd ARTEX
 
 The script optionally `git pull`s, then offers **① Docker update** (`docker compose build artex` →
 `docker compose up -d artex`) or **② local build update** (rebuild the frontend static assets, then
-recompile `./artex`; restart the process for it to take effect).
+recompile `./artex`; restart the process for it to take effect). The checkout-built
+Docker update retains the Claude login volume and the existing `data/`, `keys/`,
+and PostgreSQL volume. If the feature is on a separate branch, switch to that
+branch before running the script so its `git pull --ff-only` follows that branch.
 
 #### Option 2: Docker (Compose or GHCR image)
 

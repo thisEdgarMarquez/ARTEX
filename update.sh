@@ -80,6 +80,14 @@ update_docker(){
   docker compose build artex
   info "Recreating artex (schema migrates automatically on restart)…"
   docker compose up -d artex
+  local cli_version
+  if cli_version=$(docker compose exec -T artex claude --version 2>/dev/null); then
+    info "Opt-in Claude Code CLI: $cli_version"
+    info "Claude subscription login (once per volume): docker compose exec artex env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude auth login"
+  else
+    info "Claude Code CLI is optional. To include it, set ARTEX_WITH_CLAUDE_CODE=1 in .env and rebuild."
+    warn "If already opted in, inspect docker compose logs artex while the service starts."
+  fi
   ok "Update complete → http://localhost:8787"
   info "View logs: docker compose logs -f artex"
   info "Clean up old images (optional): docker image prune -f"
@@ -109,7 +117,7 @@ update_local(){
 
 echo "=============================="
 echo "  ARTEX Update"
-echo "  1) Docker update (pull new image and rebuild)"
+echo "  1) Docker update (build from this checkout)"
 echo "  2) Local update (rebuild with go)"
 echo "=============================="
 case "$(ask 'Choose' 1)" in

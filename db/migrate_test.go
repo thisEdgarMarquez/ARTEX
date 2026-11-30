@@ -39,6 +39,29 @@ func TestLoadMigrationsValidation(t *testing.T) {
 	}
 }
 
+func TestEmbeddedMigrationVersionsThroughSubscription(t *testing.T) {
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(migrations) != 22 {
+		t.Fatalf("got %d embedded migrations, want 22", len(migrations))
+	}
+	for i, m := range migrations {
+		if m.version != i+1 {
+			t.Fatalf("migration %d is version %d (%s)", i, m.version, m.name)
+		}
+	}
+	if migrations[21].name != subscriptionMigration {
+		t.Fatalf("last migration is %s", migrations[21].name)
+	}
+	// Fork releases already applied these bytes at version 16 or 18.
+	const publishedSubscriptionChecksum = "6bd28a28335d3fd71629f598d231fff73e4e7fab28349383fe08f0f29bd3c834"
+	if migrations[21].checksum != publishedSubscriptionChecksum {
+		t.Fatalf("subscription migration checksum changed: %s", migrations[21].checksum)
+	}
+}
+
 // scratchDSN returns the DSN of a new, empty database named after the test
 // database plus suffix, dropped again when the test ends.
 func scratchDSN(t *testing.T, suffix string) string {
@@ -220,6 +243,257 @@ func TestOpenMigratesFreshDatabase(t *testing.T) {
 	applied := assertEmbeddedApplied(t, d)
 	d.Close()
 	assertReopenIsNoop(t, dsn, applied)
+}
+
+// legacySubscriptionFS reproduces the fork manifests that assigned subscription
+// profiles version 16 or 18 before upstream assigned those version numbers.
+func legacySubscriptionFS(t *testing.T, version int) fstest.MapFS {
+	t.Helper()
+	legacyName := map[int]string{
+		16: legacySubscriptionMigration,
+		18: "0018_subscription_profiles.sql",
+	}[version]
+	if legacyName == "" {
+		t.Fatalf("unsupported legacy subscription version %d", version)
+	}
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, m := range migrations {
+		if m.version >= version {
+			break
+		}
+		content, err := fs.ReadFile(migrationsFS(), m.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[m.name] = &fstest.MapFile{Data: content}
+	}
+	content, err := fs.ReadFile(migrationsFS(), subscriptionMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy[legacyName] = &fstest.MapFile{Data: content}
+	return legacy
+}
+
+func TestOpenUpgradesLegacySubscriptionMigration(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_v16")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 16))
+	if err != nil {
+		t.Fatalf("Open old fork database: %v", err)
+	}
+	before := readApplied(t, d)
+	if len(before) != 16 || before[15].name != "0016_subscription_profiles.sql" {
+		t.Fatalf("old fork migrations = %+v", before)
+	}
+	if _, err := d.Exec(`INSERT INTO llm_profiles(name, format, model) VALUES ('legacy Claude', 'claude-code', 'sonnet')`); err != nil {
+		t.Fatalf("create old subscription profile: %v", err)
+	}
+	oldAppliedAt := before[15].appliedAt
+	d.Close()
+
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open with upstream migrations: %v", err)
+	}
+	after := assertEmbeddedApplied(t, d)
+	if !after[21].appliedAt.Equal(oldAppliedAt) {
+		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[21].appliedAt)
+	}
+	var format, model string
+	if err := d.QueryRow(`SELECT format, model FROM llm_profiles WHERE name='legacy Claude'`).Scan(&format, &model); err != nil {
+		t.Fatal(err)
+	}
+	if format != "claude-code" || model != "sonnet" {
+		t.Errorf("old subscription profile changed: format=%q model=%q", format, model)
+	}
+	d.Close()
+	assertReopenIsNoop(t, dsn, after)
+}
+
+func TestOpenUpgradesVersion18SubscriptionMigration(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_v18")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 18))
+	if err != nil {
+		t.Fatalf("Open version 18 fork database: %v", err)
+	}
+	before := readApplied(t, d)
+	if len(before) != 18 || before[17].name != "0018_subscription_profiles.sql" {
+		t.Fatalf("old fork migrations = %+v", before)
+	}
+	if _, err := d.Exec(`INSERT INTO llm_profiles(name, format, model) VALUES ('legacy ChatGPT', 'chatgpt-plan', 'gpt-6.2-sol')`); err != nil {
+		t.Fatalf("create old subscription profile: %v", err)
+	}
+	oldAppliedAt := before[17].appliedAt
+	d.Close()
+
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open with upstream migrations: %v", err)
+	}
+	after := assertEmbeddedApplied(t, d)
+	if !after[21].appliedAt.Equal(oldAppliedAt) {
+		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[21].appliedAt)
+	}
+	var format, model string
+	if err := d.QueryRow(`SELECT format, model FROM llm_profiles WHERE name='legacy ChatGPT'`).Scan(&format, &model); err != nil {
+		t.Fatal(err)
+	}
+	if format != "chatgpt-plan" || model != "gpt-6.2-sol" {
+		t.Errorf("old subscription profile changed: format=%q model=%q", format, model)
+	}
+	d.Close()
+	assertReopenIsNoop(t, dsn, after)
+}
+
+func TestVersion18SubscriptionMigrationRejectsChangedChecksum(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_v18_checksum")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 18))
+	if err != nil {
+		t.Fatalf("Open version 18 fork database: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE schema_migrations SET checksum='tampered' WHERE version=18`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if d, err = Open(dsn); err == nil {
+		d.Close()
+		t.Fatal("Open accepted a changed version 18 subscription migration")
+	} else if !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("want checksum error, got %v", err)
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	rows := readApplied(t, &DB{raw})
+	if len(rows) != 18 || rows[17].name != "0018_subscription_profiles.sql" || rows[17].checksum != "tampered" {
+		t.Errorf("failed upgrade changed migration rows: %+v", rows)
+	}
+}
+
+func TestLegacySubscriptionMigrationRejectsChangedChecksum(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_checksum")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 16))
+	if err != nil {
+		t.Fatalf("Open old fork database: %v", err)
+	}
+	if _, err := d.Exec(`UPDATE schema_migrations SET checksum='tampered' WHERE version=16`); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if d, err = Open(dsn); err == nil {
+		d.Close()
+		t.Fatal("Open accepted a changed legacy subscription migration")
+	} else if !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("want checksum error, got %v", err)
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var count int
+	if err := raw.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version >= 16`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("failed upgrade changed migration rows: count=%d", count)
+	}
+}
+
+func TestLegacySubscriptionMigrationUpgradeIsAtomic(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_atomic")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 16))
+	if err != nil {
+		t.Fatalf("Open old fork database: %v", err)
+	}
+	oldRow := readApplied(t, d)[15]
+	d.Close()
+
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := fstest.MapFS{}
+	for _, m := range migrations {
+		content, err := fs.ReadFile(migrationsFS(), m.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.version == 17 {
+			content = []byte("SELECT 1/0;")
+		}
+		broken[m.name] = &fstest.MapFile{Data: content}
+	}
+	if d, err = openWithMigrations(dsn, broken); err == nil {
+		d.Close()
+		t.Fatal("Open accepted a failing upstream migration")
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	rows := readApplied(t, &DB{raw})
+	if len(rows) != 16 || rows[15] != oldRow {
+		t.Fatalf("failed upgrade changed old migration record: before=%+v after=%+v", oldRow, rows)
+	}
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open after rolled-back attempt: %v", err)
+	}
+	assertEmbeddedApplied(t, d)
+	d.Close()
+}
+
+func TestVersion18SubscriptionMigrationUpgradeIsAtomic(t *testing.T) {
+	dsn := scratchDSN(t, "subscription_v18_atomic")
+	d, err := openWithMigrations(dsn, legacySubscriptionFS(t, 18))
+	if err != nil {
+		t.Fatalf("Open version 18 fork database: %v", err)
+	}
+	oldRow := readApplied(t, d)[17]
+	d.Close()
+
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := fstest.MapFS{}
+	for _, m := range migrations {
+		content, err := fs.ReadFile(migrationsFS(), m.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.version == 19 {
+			content = []byte("SELECT 1/0;")
+		}
+		broken[m.name] = &fstest.MapFile{Data: content}
+	}
+	if d, err = openWithMigrations(dsn, broken); err == nil {
+		d.Close()
+		t.Fatal("Open accepted a failing upstream migration")
+	}
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	rows := readApplied(t, &DB{raw})
+	if len(rows) != 18 || rows[17] != oldRow {
+		t.Fatalf("failed upgrade changed old migration record: before=%+v after=%+v", oldRow, rows)
+	}
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatalf("Open after rolled-back attempt: %v", err)
+	}
+	assertEmbeddedApplied(t, d)
+	d.Close()
 }
 
 // An install that predates schema_migrations already has both tables (created

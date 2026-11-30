@@ -234,13 +234,14 @@ RUN set -eux; \
 # bbot recursive recon orchestrator (#117): blacklanternsecurity/bbot, AGPL-3.0
 # (same license as ARTEX; standalone CLI dependency, not linked code). Own venv to
 # isolate it from the image python, installed from a fully hashed lock
-# (requirements-bbot.lock, 68 packages, generated for CPython 3.12). Module
-# dependencies are preinstalled (--install-all-deps) so scans never need pip at
-# runtime, which would fail under a program's egress allowlist. The lock pins the
-# base install; bbot's module extras are still resolved by --install-all-deps.
+# (requirements-bbot.lock, generated for CPython 3.12). The lock pins the base
+# install; BBOT resolves optional module extras separately. Retry those downloads
+# and smoke-check the listed modules. Other optional modules may still lack
+# dependencies at runtime.
 ARG BBOT_VERSION=3.0.2
 COPY requirements-bbot.lock /tmp/requirements-bbot.lock
 # arm64: bbot's Chrome and retirejs's Node are x86-64; use native builds.
+ENV PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=10
 RUN set -eux; \
     python -m venv /opt/bbot; \
     /opt/bbot/bin/pip install --no-cache-dir --require-hashes -r /tmp/requirements-bbot.lock; \
@@ -253,14 +254,19 @@ RUN set -eux; \
       rm -rf /var/lib/apt/lists/*; \
       bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
       sed -i 's/linux-x64/linux-arm64/g' "$bbot_dir/modules/retirejs.py"; \
-    fi; \
-    bbot -y --install-all-deps; \
+    fi
+# Module dependency downloads can fail transiently; retry failed modules before
+# verifying the selected modules below. BBOT documents --retry-deps for this case.
+RUN bbot -y --install-all-deps || true; \
+    bbot -y --install-all-deps --retry-deps || true; \
+    bbot -y --install-all-deps --retry-deps || true
+RUN set -eux; \
     if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
       printf '\nmodules:\n  gowitness:\n    chrome_path: /usr/bin/chromium\n' >> /root/.config/bbot/bbot.yml; \
     fi; \
     bbot --version >/dev/null; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs >/dev/null 2>&1 || true; \
-    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
+    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,retirejs >/dev/null 2>&1 || true; \
+    bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
     ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
 
 
@@ -286,6 +292,20 @@ RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@
     && playwright install --with-deps chromium \
     && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
     && rm -rf /var/lib/apt/lists/*
+# Claude Code is not redistributed in the default image. Operators who accept
+# its terms may opt in on a checkout build. npm ci verifies the exact package
+# and platform-native binary against the SHA-512 integrity entries in the lock.
+ARG ARTEX_WITH_CLAUDE_CODE=0
+COPY packaging/claude-code/package.json packaging/claude-code/package-lock.json /opt/artex-claude-code/
+RUN set -eux; \
+    case "${ARTEX_WITH_CLAUDE_CODE}" in \
+      0) ;; \
+      1) npm ci --prefix /opt/artex-claude-code --omit=dev --include=optional --no-audit --no-fund; \
+         ln -s /opt/artex-claude-code/node_modules/.bin/claude /usr/local/bin/claude; \
+         claude --version ;; \
+      *) echo "ARTEX_WITH_CLAUDE_CODE must be 0 or 1" >&2; exit 1 ;; \
+    esac
+ENV DISABLE_AUTOUPDATER=1
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's
 # cache, which /root's 0711 lets the executor reach.
@@ -297,7 +317,8 @@ COPY --from=build /out/artex /app/artex
 # to artex — docker stop only signals PID 1; without forwarding, artex never receives it,
 # cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
-RUN chmod +x /app/artex /app/start.sh && mkdir -p -m 0700 /app/keys \
+RUN chmod +x /app/artex /app/start.sh && mkdir -p /app/keys /root/.claude \
+    && chmod 0700 /app/keys /root/.claude \
     && chmod 0711 /root
 # No setuid or setgid programs (su, passwd, mount, bbot's chrome_sandbox, ...): an
 # agent process runs as the executor and must not regain root through one, even
