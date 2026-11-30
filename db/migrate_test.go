@@ -44,21 +44,21 @@ func TestEmbeddedMigrationVersionsThroughSubscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 22 {
-		t.Fatalf("got %d embedded migrations, want 22", len(migrations))
+	if len(migrations) != 24 {
+		t.Fatalf("got %d embedded migrations, want 24", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.version != i+1 {
 			t.Fatalf("migration %d is version %d (%s)", i, m.version, m.name)
 		}
 	}
-	if migrations[21].name != subscriptionMigration {
-		t.Fatalf("last migration is %s", migrations[21].name)
+	if migrations[23].name != subscriptionMigration {
+		t.Fatalf("last migration is %s", migrations[23].name)
 	}
 	// Fork releases already applied these bytes at version 16 or 18.
 	const publishedSubscriptionChecksum = "6bd28a28335d3fd71629f598d231fff73e4e7fab28349383fe08f0f29bd3c834"
-	if migrations[21].checksum != publishedSubscriptionChecksum {
-		t.Fatalf("subscription migration checksum changed: %s", migrations[21].checksum)
+	if migrations[23].checksum != publishedSubscriptionChecksum {
+		t.Fatalf("subscription migration checksum changed: %s", migrations[23].checksum)
 	}
 }
 
@@ -300,8 +300,8 @@ func TestOpenUpgradesLegacySubscriptionMigration(t *testing.T) {
 		t.Fatalf("Open with upstream migrations: %v", err)
 	}
 	after := assertEmbeddedApplied(t, d)
-	if !after[21].appliedAt.Equal(oldAppliedAt) {
-		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[21].appliedAt)
+	if !after[23].appliedAt.Equal(oldAppliedAt) {
+		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[23].appliedAt)
 	}
 	var format, model string
 	if err := d.QueryRow(`SELECT format, model FROM llm_profiles WHERE name='legacy Claude'`).Scan(&format, &model); err != nil {
@@ -335,8 +335,8 @@ func TestOpenUpgradesVersion18SubscriptionMigration(t *testing.T) {
 		t.Fatalf("Open with upstream migrations: %v", err)
 	}
 	after := assertEmbeddedApplied(t, d)
-	if !after[21].appliedAt.Equal(oldAppliedAt) {
-		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[21].appliedAt)
+	if !after[23].appliedAt.Equal(oldAppliedAt) {
+		t.Errorf("subscription migration timestamp changed: %v -> %v", oldAppliedAt, after[23].appliedAt)
 	}
 	var format, model string
 	if err := d.QueryRow(`SELECT format, model FROM llm_profiles WHERE name='legacy ChatGPT'`).Scan(&format, &model); err != nil {
