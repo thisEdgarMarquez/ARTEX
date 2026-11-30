@@ -1,0 +1,25 @@
+# VPS overlay: keep ALL persistent state in plain host directories instead of
+# Docker named volumes, so `docker compose down -v`, `docker volume prune` or
+# rebuilding the containers can never delete it.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.vps.yml up -d --build
+#
+# State root defaults to /srv/artex (override with ARTEX_STATE_DIR in .env).
+# Create it once:  sudo mkdir -p /srv/artex/{pgdata,data,keys,claude_config,backups}
+#                  sudo chmod 700 /srv/artex /srv/artex/keys /srv/artex/claude_config
+# Back it up with scripts/vps-backup.sh (pg_dump + keys + claude logins).
+#
+# Compose merges `volumes` by container path, so each entry below REPLACES the
+# base file's entry for the same mount point.
+services:
+  postgres:
+    volumes:
+      # Postgres 16 data. Never publish 5432; only the artex container reaches it.
+      - ${ARTEX_STATE_DIR:-/srv/artex}/pgdata:/var/lib/postgresql/data
+  artex:
+    volumes:
+      - ${ARTEX_STATE_DIR:-/srv/artex}/data:/app/data
+      # jwt.key + secret.key: without secret.key stored secrets cannot be decrypted.
+      - ${ARTEX_STATE_DIR:-/srv/artex}/keys:/app/keys
+      # Claude Code logins (base account + accounts/<id>).
+      - ${ARTEX_STATE_DIR:-/srv/artex}/claude_config:/root/.claude
