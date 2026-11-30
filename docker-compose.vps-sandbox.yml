@@ -1,0 +1,14 @@
+# Companion to docker-compose.vps.yml when the sandbox overlay is used.
+# docker-compose.sandbox.yml mounts ./data/tasks into artex-runner; with the VPS
+# overlay the panel keeps its data under ARTEX_STATE_DIR, so the runner must
+# use the same host directories or panel and runner would disagree on task files.
+# Order matters: list this file AFTER docker-compose.sandbox.yml.
+services:
+  artex-runner:
+    volumes:
+      - ${ARTEX_STATE_DIR:-/srv/artex}/data/tasks:/app/data/tasks
+      - ${ARTEX_STATE_DIR:-/srv/artex}/data/egress-audit:/app/data/egress-audit
+    environment:
+      # Absolute HOST paths: the runner hands them to the Docker daemon.
+      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_STATE_DIR:-/srv/artex}/data/tasks
+      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_STATE_DIR:-/srv/artex}/data/egress-audit
