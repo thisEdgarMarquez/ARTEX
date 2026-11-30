@@ -38,9 +38,10 @@ import {
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
 import { setVisibleInterval } from "@/lib/polling";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride, SubscriptionAccount } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { ClaudeAccountsPanel, DEFAULT_ACCOUNT } from "./_components/claude-accounts";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
@@ -396,6 +397,11 @@ function ProfileSheet({
   const [keyHint, setKeyHint] = React.useState("");
   const [loginState, setLoginState] = React.useState<LoginState>("unknown");
   const [loginBusy, setLoginBusy] = React.useState(false);
+  // claude-code only: DEFAULT_ACCOUNT or the string id of a subscription account.
+  const [accountId, setAccountId] = React.useState(DEFAULT_ACCOUNT);
+  const [claudeAccounts, setClaudeAccounts] = React.useState<SubscriptionAccount[]>([]);
+  const accountNum = accountId === DEFAULT_ACCOUNT ? null : Number(accountId);
+  const accountCmd = claudeAccounts.find((a) => a.id === accountNum)?.login_command;
   const [rps, setRps] = React.useState("0");
   const [rpm, setRpm] = React.useState("0");
   const [cw, setCw] = React.useState("0"); // context window (K tokens); 0 = default 200K
@@ -433,6 +439,7 @@ function ProfileSheet({
     if (!open) return;
     modelRequest.current += 1;
     setName(profile?.name ?? "");
+    setAccountId(profile?.subscription_account_id ? String(profile.subscription_account_id) : DEFAULT_ACCOUNT);
     setFormat(
       profile?.format === "openai" ||
         profile?.format === "openai-responses" ||
@@ -481,7 +488,7 @@ function ProfileSheet({
   React.useEffect(() => {
     if (!open || !isSubscriptionFormat(format)) return;
     let current = true;
-    const status = format === "chatgpt-plan" ? api.chatgptLoginStatus() : api.claudeCodeLoginStatus();
+    const status = format === "chatgpt-plan" ? api.chatgptLoginStatus() : api.claudeCodeLoginStatus(accountNum);
     void status
       .then((result) => {
         if (current) {
@@ -514,6 +521,22 @@ function ProfileSheet({
     return () => {
       current = false;
     };
+  }, [open, format, accountNum]);
+
+  React.useEffect(() => {
+    if (!open || format !== "claude-code") return;
+    let current = true;
+    void api
+      .subscriptionAccounts()
+      .then((list) => {
+        if (current) setClaudeAccounts(list);
+      })
+      .catch(() => {
+        if (current) setClaudeAccounts([]);
+      });
+    return () => {
+      current = false;
+    };
   }, [open, format]);
 
   async function refreshLogin() {
@@ -528,7 +551,8 @@ function ProfileSheet({
     setModelQuery("");
     let refreshedState: LoginState = "unknown";
     try {
-      const result = format === "chatgpt-plan" ? await api.chatgptLoginStatus() : await api.claudeCodeLoginStatus();
+      const result =
+        format === "chatgpt-plan" ? await api.chatgptLoginStatus() : await api.claudeCodeLoginStatus(accountNum);
       refreshedState = result.state;
       setLoginState(result.state);
     } catch {
@@ -727,6 +751,7 @@ function ProfileSheet({
         format,
         model: model.trim(),
         base_url: isSubscriptionFormat(format) ? "" : baseUrl.trim(),
+        ...(format === "claude-code" ? { subscription_account_id: accountNum } : {}),
         proxy: format === "claude-code" ? "" : proxy.trim(),
         api_key: isSubscriptionFormat(format) ? "" : apiKey,
         rate_per_second: format === "claude-code" ? 0 : Number(rps) || 0,
@@ -1006,6 +1031,25 @@ function ProfileSheet({
             </div>
           )}
 
+          {format === "claude-code" && (
+            <div className="grid gap-2">
+              <Label>{t("Account")}</Label>
+              <Select value={accountId} onValueChange={setAccountId}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={DEFAULT_ACCOUNT}>{t("Default login")}</SelectItem>
+                  {claudeAccounts.map((a) => (
+                    <SelectItem key={a.id} value={String(a.id)}>
+                      {a.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
           {isSubscriptionFormat(format) && (
             <div className="grid gap-2 rounded-lg border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1052,9 +1096,9 @@ function ProfileSheet({
                   <p className="text-muted-foreground">{t("From your ARTEX checkout on the host:")}</p>
                   <div className="flex items-center gap-2">
                     <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded bg-muted px-2 py-1.5 font-mono">
-                      {CLAUDE_DOCKER_LOGIN_COMMAND}
+                      {accountCmd || CLAUDE_DOCKER_LOGIN_COMMAND}
                     </code>
-                    <CopyButton text={CLAUDE_DOCKER_LOGIN_COMMAND} />
+                    <CopyButton text={accountCmd || CLAUDE_DOCKER_LOGIN_COMMAND} />
                   </div>
                   <p className="text-muted-foreground">{t("Then check the login:")}</p>
                   <div className="flex items-center gap-2">
@@ -1441,6 +1485,7 @@ export default function LLMPage() {
     "chatgpt-plan": "unknown",
     "claude-code": "unknown",
   });
+  const [accountStates, setAccountStates] = React.useState<Record<number, LoginState>>({});
   const [poolOpen, setPoolOpen] = React.useState(false);
   // The drawer's open flag and its content are stored separately: editing stays put on close, otherwise during the closing animation the title would flash
   // from "Edit X" to "New". editing = null means create.
@@ -1460,7 +1505,18 @@ export default function LLMPage() {
   }, []);
 
   const loadLogins = React.useCallback(async () => {
-    const [chatgpt, claude] = await Promise.allSettled([api.chatgptLoginStatus(), api.claudeCodeLoginStatus()]);
+    const [chatgpt, claude, accounts] = await Promise.allSettled([
+      api.chatgptLoginStatus(),
+      api.claudeCodeLoginStatus(),
+      api.subscriptionAccounts(),
+    ]);
+    setAccountStates(
+      accounts.status === "fulfilled"
+        ? Object.fromEntries(
+            accounts.value.map((a): [number, LoginState] => [a.id, a.logged_in ? "connected" : "disconnected"]),
+          )
+        : {},
+    );
     setLoginStates({
       "chatgpt-plan": chatgpt.status === "fulfilled" ? chatgpt.value.state : "unknown",
       "claude-code": claude.status === "fulfilled" ? claude.value.state : "unknown",
@@ -1556,12 +1612,22 @@ export default function LLMPage() {
         </TabsList>
 
         <TabsContent value="profiles" className="mt-4">
+          <ClaudeAccountsPanel
+            onChanged={() => {
+              void load();
+              void loadLogins();
+            }}
+          />
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {profiles.map((p) => {
               const h = healthOf(
                 p,
                 health.get(p.id),
-                isSubscriptionFormat(p.format) ? loginStates[p.format] : undefined,
+                isSubscriptionFormat(p.format)
+                  ? p.format === "claude-code" && p.subscription_account_id
+                    ? (accountStates[p.subscription_account_id] ?? "unknown")
+                    : loginStates[p.format]
+                  : undefined,
               );
               return (
                 // biome-ignore lint/a11y/useSemanticElements: the card contains its own action buttons; a native <button> would nest buttons (invalid HTML)

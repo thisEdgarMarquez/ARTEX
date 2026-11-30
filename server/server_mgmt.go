@@ -2204,6 +2204,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			p.Retry = db.RetryOverride{}
 		}
 	}
+	if code, msg := validateProfileAccount(p.Format, p.SubscriptionAccountID, pg.SubscriptionAccountByID); code != 0 {
+		writeErr(w, code, msg)
+		return
+	}
 	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
 	// stay with the provider, endpoint and proxy it was saved for, whatever the
 	// format: a changed route needs the key entered again.
@@ -2219,7 +2223,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
 					return
 				}
-				if stored.APIKey != "" {
+				// Subscription profiles take no key; the stored one is cleared on save.
+				subscription := p.Format == "chatgpt-plan" || p.Format == "claude-code"
+				if stored.APIKey != "" && !subscription {
 					writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
 					return
 				}
@@ -2735,6 +2741,8 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		APIKey    string `json:"api_key"`
 		Proxy     string `json:"proxy"`
 		ProfileID *int64 `json:"profile_id"` // fallback: use stored key from this profile
+		// claude-code only: the account whose model picker to read (nil = default login).
+		SubscriptionAccountID *int64 `json:"subscription_account_id"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2766,7 +2774,12 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Provider == "claude-code" {
-		catalog, err := agent.ClaudeCodeListModels(r.Context())
+		dir, err := claudeConfigDirFor(s.m.pg, req.SubscriptionAccountID)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "unknown Claude account"})
+			return
+		}
+		catalog, err := agent.ClaudeCodeListModels(r.Context(), dir)
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"ok": false, "error": "could not read Claude Code model suggestions; check sign-in or enter a model ID manually"})
 			return

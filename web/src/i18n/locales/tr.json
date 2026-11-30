@@ -2826,5 +2826,19 @@
   "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before a task runs.": "Paylaşılan tarayıcı, bir ajan ilk kez bir tarayıcı aracı kullandığında başlar. Bir görev çalışmadan önce hedefte oturum açmak için şimdi başlatın.",
   "Start browser": "Tarayıcıyı başlat",
   "Click and type in the view. Agent browser tools are paused until you press Hand back.": "Görünümde tıklayın ve yazın. Geri ver'e basana kadar ajanın tarayıcı araçları duraklatılır.",
-  "Clicking or typing in the view takes control from the agent.": "Görünümde tıklamak veya yazmak kontrolü ajandan alır."
+  "Clicking or typing in the view takes control from the agent.": "Görünümde tıklamak veya yazmak kontrolü ajandan alır.",
+  "Claude accounts": "Claude hesapları",
+  "Each account is a separate claude.ai login. A Claude Code profile can use one of them; profiles without an account use the default login.": "Her hesap ayrı bir claude.ai girişidir. Bir Claude Code profili bunlardan birini kullanabilir; hesabı olmayan profiller varsayılan girişi kullanır.",
+  "Failed to load Claude accounts: {error}": "Claude hesapları yüklenemedi: {error}",
+  "Failed to add account: {error}": "Hesap eklenemedi: {error}",
+  "Failed to rename account: {error}": "Hesap yeniden adlandırılamadı: {error}",
+  "Account label": "Hesap etiketi",
+  "Rename account": "Hesabı yeniden adlandır",
+  "Delete account": "Hesabı sil",
+  "No extra Claude accounts yet.": "Henüz ek Claude hesabı yok.",
+  "Account label (e.g. Work)": "Hesap etiketi (ör. İş)",
+  "After adding an account, run its sign-in command on the host, then click Recheck.": "Hesabı ekledikten sonra oturum açma komutunu ana makinede çalıştırın, ardından Yeniden kontrol et'e tıklayın.",
+  "Delete Claude account?": "Claude hesabı silinsin mi?",
+  "This signs out and removes the stored login for {name}. Profiles using it fall back to the default login.": "Bu işlem {name} için kayıtlı oturumu kapatır ve kaldırır. Bunu kullanan profiller varsayılan girişe döner.",
+  "Default login": "Varsayılan giriş"
 }

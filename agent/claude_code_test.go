@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -231,17 +232,17 @@ func TestClaudeCodeEffortFromConfig(t *testing.T) {
 func TestClaudeCodeModelAndEffortValidation(t *testing.T) {
 	t.Setenv("ARTEX_CLAUDE_CODE_BIN", os.Args[0])
 	for _, model := range []string{"sonnet", "opus[1m]", "sonnet[1m]", "claude-sonnet-5-5", "claude-opus-4-8[1m]"} {
-		if _, err := NewClaudeCodeProvider(model, "high"); err != nil {
+		if _, err := NewClaudeCodeProvider(model, "high", ""); err != nil {
 			t.Fatalf("valid model %q rejected: %v", model, err)
 		}
 	}
 	for _, model := range []string{"sonnet[2m]", "opus[bad]", "--model"} {
-		if _, err := NewClaudeCodeProvider(model, "high"); err == nil {
+		if _, err := NewClaudeCodeProvider(model, "high", ""); err == nil {
 			t.Fatalf("invalid model %q accepted", model)
 		}
 	}
 	for _, effort := range []string{"ultracode", "auto", "extreme", "high --tools Bash"} {
-		if _, err := NewClaudeCodeProvider("sonnet", effort); err == nil {
+		if _, err := NewClaudeCodeProvider("sonnet", effort, ""); err == nil {
 			t.Fatalf("invalid effort %q accepted", effort)
 		}
 	}
@@ -328,7 +329,7 @@ func TestClaudeCodeExitDiagnostics(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ARTEX_CLAUDE_EXIT_TEST", tc.name)
-			_, err := claudeCodeCommand(os.Args[0])(t.Context(), []string{"-test.run=^TestClaudeCodeExitHelper$"}, "")
+			_, err := claudeCodeCommand(os.Args[0], "")(t.Context(), []string{"-test.run=^TestClaudeCodeExitHelper$"}, "")
 			if err == nil || !strings.Contains(err.Error(), "category: "+tc.category) {
 				t.Fatalf("exit diagnostic = %v; want category %q", err, tc.category)
 			}
@@ -345,7 +346,7 @@ func TestClaudeCodeExitQuotaPreserved(t *testing.T) {
 	for _, mode := range []string{"quota-stderr", "quota-stdout"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("ARTEX_CLAUDE_EXIT_TEST", mode)
-			out, err := claudeCodeCommand(os.Args[0])(t.Context(), []string{"-test.run=^TestClaudeCodeExitHelper$"}, "")
+			out, err := claudeCodeCommand(os.Args[0], "")(t.Context(), []string{"-test.run=^TestClaudeCodeExitHelper$"}, "")
 			if !isClaudeSubscriptionLimit(string(out)) {
 				t.Fatalf("quota marker missing from CLI result: %s", out)
 			}
@@ -388,6 +389,9 @@ func TestClaudeCodeExitHelper(t *testing.T) {
 		_, _ = os.Stderr.WriteString("content_filter: secret_token_123 /private/secret/path")
 	case "policy-prompt":
 		_, _ = os.Stdout.WriteString(`{"is_error":false,"result":"The user asked about a policy violation. secret_token_123 /private/secret/path"}`)
+	case "print-config-dir":
+		_, _ = os.Stdout.WriteString(os.Getenv("CLAUDE_CONFIG_DIR"))
+		return
 	case "unknown":
 		_, _ = os.Stdout.WriteString("secret_token_123 /private/secret/path")
 		_, _ = os.Stderr.WriteString("secret_token_123 /private/secret/path")
@@ -403,4 +407,51 @@ func containsString(xs []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func TestClaudeCodeChildEnvPinsConfigDir(t *testing.T) {
+	env := []string{"PATH=/bin", "CLAUDE_CONFIG_DIR=/elsewhere", "ANTHROPIC_API_KEY=secret"}
+	got := claudeCodeChildEnv(env, "/base/accounts/7")
+	want := []string{"PATH=/bin", "CLAUDE_CONFIG_DIR=/base/accounts/7"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("env = %v; want %v", got, want)
+	}
+	// No account: the environment is only scrubbed, CLAUDE_CONFIG_DIR is kept.
+	got = claudeCodeChildEnv(env, "")
+	if strings.Join(got, "|") != "PATH=/bin|CLAUDE_CONFIG_DIR=/elsewhere" {
+		t.Fatalf("default env = %v", got)
+	}
+}
+
+func TestClaudeCodePassesConfigDirToChild(t *testing.T) {
+	t.Setenv("ARTEX_CLAUDE_EXIT_TEST", "print-config-dir")
+	t.Setenv("CLAUDE_CONFIG_DIR", "/ambient")
+	args := []string{"-test.run=^TestClaudeCodeExitHelper$"}
+	out, err := claudeCodeCommand(os.Args[0], "/acct/3")(t.Context(), args, "")
+	if err != nil || !strings.Contains(string(out), "/acct/3") {
+		t.Fatalf("account child saw %q, %v", out, err)
+	}
+	out, err = claudeCodeCommand(os.Args[0], "")(t.Context(), args, "")
+	if err != nil || !strings.Contains(string(out), "/ambient") {
+		t.Fatalf("default child saw %q, %v", out, err)
+	}
+}
+
+func TestClaudeCodeConfigDirReachesEveryRun(t *testing.T) {
+	// A shell stub, not os.Args[0]: re-running the test binary would take the
+	// package's advisory lock a second time and hang when Postgres is reachable.
+	stub := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nprintf '%s' \"$CLAUDE_CONFIG_DIR\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARTEX_CLAUDE_CODE_BIN", stub)
+	provider, err := (Config{Format: FormatClaudeCode, Model: "sonnet", ClaudeConfigDir: "/acct/5"}).NewProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := provider.(*claudeCodeProvider)
+	out, err := p.run(t.Context(), nil, "")
+	if err != nil || !strings.Contains(string(out), "/acct/5") {
+		t.Fatalf("provider child saw %q, %v", out, err)
+	}
 }

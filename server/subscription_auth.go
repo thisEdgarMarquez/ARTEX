@@ -88,7 +88,19 @@ func (s *Server) chatgptCallback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) pgClaudeCodeStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	connected, err := agent.ClaudeCodeLoginStatus(ctx)
+	dir := ""
+	if raw := r.URL.Query().Get("account_id"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 || s.m.pg == nil {
+			writeErr(w, 400, "invalid account_id")
+			return
+		}
+		if dir, err = claudeConfigDirFor(s.m.pg, &id); err != nil {
+			writeErr(w, 400, "unknown subscription account")
+			return
+		}
+	}
+	connected, err := agent.ClaudeCodeLoginStatus(ctx, dir)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"state": "unknown"})
 		return

@@ -50,7 +50,9 @@ var claudeCodeModelPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]{0,127}
 // Code subscription login. Run `claude auth login` in a terminal first. The
 // model can be a Claude Code alias (sonnet, opus, haiku) or a full model ID.
 // Effort is empty for the CLI default, or low, medium, high, xhigh, or max.
-func NewClaudeCodeProvider(model, effort string) (llm.Provider, error) {
+// configDir selects the claude.ai login (see ClaudeAccountDir); empty keeps the
+// default login.
+func NewClaudeCodeProvider(model, effort, configDir string) (llm.Provider, error) {
 	model = strings.TrimSpace(model)
 	effort = strings.ToLower(strings.TrimSpace(effort))
 	if model == "" {
@@ -68,7 +70,7 @@ func NewClaudeCodeProvider(model, effort string) (llm.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &claudeCodeProvider{model: model, effort: effort, run: claudeCodeCommand(path)}, nil
+	return &claudeCodeProvider{model: model, effort: effort, run: claudeCodeCommand(path, configDir)}, nil
 }
 
 func validClaudeCodeModel(model string) bool {
@@ -92,14 +94,14 @@ type ClaudeCodeModel struct {
 // initialize control request and no user message. This is a best-effort,
 // zero-inference probe of a version-sensitive CLI protocol, not a guarantee
 // that every returned model can be used by this account.
-func ClaudeCodeListModels(ctx context.Context) ([]ClaudeCodeModel, error) {
+func ClaudeCodeListModels(ctx context.Context, configDir string) ([]ClaudeCodeModel, error) {
 	path, err := claudeCodePath()
 	if err != nil {
 		return nil, err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	return claudeCodeListModels(probeCtx, claudeCodeCommand(path))
+	return claudeCodeListModels(probeCtx, claudeCodeCommand(path, configDir))
 }
 
 func claudeCodeListModels(ctx context.Context, run claudeCodeRun) ([]ClaudeCodeModel, error) {
@@ -193,12 +195,12 @@ func claudeCodePickerText(s string, maxRunes int) string {
 // ClaudeCodeLoginStatus asks the CLI for its authentication method, returning
 // only whether a claude.ai subscription login is active. It never exposes the
 // status JSON (which can contain account identifiers) to callers.
-func ClaudeCodeLoginStatus(ctx context.Context) (bool, error) {
+func ClaudeCodeLoginStatus(ctx context.Context, configDir string) (bool, error) {
 	path, err := claudeCodePath()
 	if err != nil {
 		return false, err
 	}
-	return claudeCodeLoginStatus(ctx, claudeCodeCommand(path))
+	return claudeCodeLoginStatus(ctx, claudeCodeCommand(path, configDir))
 }
 
 func claudeCodePath() (string, error) {
@@ -508,7 +510,24 @@ func claudeCodeExitCategory(stdout, stderr []byte) string {
 	}
 	return "unknown"
 }
-func claudeCodeCommand(path string) claudeCodeRun {
+
+// claudeCodeChildEnv scrubs the overrides in claudeCodeUnsafeEnv and, for a
+// subscription account, pins CLAUDE_CONFIG_DIR to its directory.
+func claudeCodeChildEnv(env []string, configDir string) []string {
+	out := claudeCodeEnv(env)
+	if configDir == "" {
+		return out
+	}
+	kept := out[:0]
+	for _, item := range out {
+		if name, _, _ := strings.Cut(item, "="); !strings.EqualFold(name, "CLAUDE_CONFIG_DIR") {
+			kept = append(kept, item)
+		}
+	}
+	return append(kept, "CLAUDE_CONFIG_DIR="+configDir)
+}
+
+func claudeCodeCommand(path, configDir string) claudeCodeRun {
 	return func(ctx context.Context, args []string, stdin string) ([]byte, error) {
 		env := os.Environ()
 		cwd, err := os.MkdirTemp("", "artex-claude-cwd-*")
@@ -518,7 +537,7 @@ func claudeCodeCommand(path string) claudeCodeRun {
 		defer cleanupClaudeCodeCWD(cwd)
 		cmd := exec.CommandContext(ctx, path, args...)
 		cmd.Dir = cwd
-		cmd.Env = claudeCodeEnv(env)
+		cmd.Env = claudeCodeChildEnv(env, configDir)
 		cmd.Stdin = strings.NewReader(stdin)
 		stdout := &claudeCodeBuffer{limit: claudeCodeOutputLimit}
 		stderr := &claudeCodeBuffer{limit: 64_000}

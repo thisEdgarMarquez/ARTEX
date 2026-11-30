@@ -39,13 +39,13 @@ func TestLoadMigrationsValidation(t *testing.T) {
 	}
 }
 
-func TestEmbeddedMigrationVersionsThroughSubscription(t *testing.T) {
+func TestEmbeddedMigrationVersionsThroughSubscriptionAccounts(t *testing.T) {
 	migrations, err := loadMigrations(migrationsFS())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 24 {
-		t.Fatalf("got %d embedded migrations, want 24", len(migrations))
+	if len(migrations) != 25 {
+		t.Fatalf("got %d embedded migrations, want 25", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.version != i+1 {
@@ -53,7 +53,10 @@ func TestEmbeddedMigrationVersionsThroughSubscription(t *testing.T) {
 		}
 	}
 	if migrations[23].name != subscriptionMigration {
-		t.Fatalf("last migration is %s", migrations[23].name)
+		t.Fatalf("migration 24 is %s", migrations[23].name)
+	}
+	if migrations[24].name != "0025_subscription_accounts.sql" {
+		t.Fatalf("last migration is %s", migrations[24].name)
 	}
 	// Fork releases already applied these bytes at version 16 or 18.
 	const publishedSubscriptionChecksum = "6bd28a28335d3fd71629f598d231fff73e4e7fab28349383fe08f0f29bd3c834"

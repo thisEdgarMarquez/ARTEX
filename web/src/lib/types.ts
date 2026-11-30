@@ -1178,6 +1178,8 @@ export interface LLMProfile {
   base_url?: string;
   proxy?: string;
   model: string;
+  // claude-code only: which Claude login this profile uses (null/absent = the default login).
+  subscription_account_id?: number | null;
   api_key_hint?: string;
   rate_per_second: number;
   rate_per_minute: number;
@@ -1965,4 +1967,12 @@ export interface SharedBrowserInput {
   code?: string;
   text?: string;
   keyCode?: number;
+}
+
+export interface SubscriptionAccount {
+  id: number;
+  provider: "claude-code";
+  label: string;
+  logged_in: boolean;
+  login_command: string;
 }

@@ -2826,5 +2826,19 @@
   "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before a task runs.": "共享浏览器会在智能体首次使用浏览器工具时启动。现在启动它，可在任务运行前先登录目标。",
   "Start browser": "启动浏览器",
   "Click and type in the view. Agent browser tools are paused until you press Hand back.": "在视图中点击和输入。在您点击“交还”之前，智能体的浏览器工具会暂停。",
-  "Clicking or typing in the view takes control from the agent.": "在视图中点击或输入会从智能体手中接管控制。"
+  "Clicking or typing in the view takes control from the agent.": "在视图中点击或输入会从智能体手中接管控制。",
+  "Claude accounts": "Claude 账户",
+  "Each account is a separate claude.ai login. A Claude Code profile can use one of them; profiles without an account use the default login.": "每个账户是独立的 claude.ai 登录。Claude Code 配置可选用其中之一；未选账户的配置使用默认登录。",
+  "Failed to load Claude accounts: {error}": "加载 Claude 账户失败：{error}",
+  "Failed to add account: {error}": "添加账户失败：{error}",
+  "Failed to rename account: {error}": "重命名账户失败：{error}",
+  "Account label": "账户标签",
+  "Rename account": "重命名账户",
+  "Delete account": "删除账户",
+  "No extra Claude accounts yet.": "尚无额外的 Claude 账户。",
+  "Account label (e.g. Work)": "账户标签（例如 工作）",
+  "After adding an account, run its sign-in command on the host, then click Recheck.": "添加账户后，请在主机上运行其登录命令，然后点击重新检查。",
+  "Delete Claude account?": "删除 Claude 账户？",
+  "This signs out and removes the stored login for {name}. Profiles using it fall back to the default login.": "这会登出并删除 {name} 已保存的登录。使用它的配置将回退到默认登录。",
+  "Default login": "默认登录"
 }

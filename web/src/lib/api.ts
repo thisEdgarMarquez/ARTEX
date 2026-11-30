@@ -87,6 +87,7 @@ import type {
   SSProject,
   SSTask,
   Stats,
+  SubscriptionAccount,
   TamperDryRunRequest,
   TamperDryRunResult,
   TamperHook,
@@ -1226,7 +1227,19 @@ export const api = {
   chatgptLoginStatus: () => get<{ state: "connected" | "disconnected" | "unknown" }>("/llm/chatgpt/status"),
   chatgptLogin: () => post<{ authorization_url: string }>("/llm/chatgpt/login", {}),
   chatgptLogout: () => post<{ ok: boolean; warning?: string }>("/llm/chatgpt/logout", {}),
-  claudeCodeLoginStatus: () => get<{ state: "connected" | "disconnected" | "unknown" }>("/llm/claude/status"),
+  claudeCodeLoginStatus: (accountId?: number | null) =>
+    get<{ state: "connected" | "disconnected" | "unknown" }>(
+      accountId ? `/llm/claude/status?account_id=${accountId}` : "/llm/claude/status",
+    ),
+  subscriptionAccounts: () =>
+    get<SubscriptionAccount[] | { accounts: SubscriptionAccount[] }>("/llm/subscription-accounts").then((r) =>
+      arr(Array.isArray(r) ? r : r?.accounts),
+    ),
+  createSubscriptionAccount: (label: string) =>
+    post<SubscriptionAccount>("/llm/subscription-accounts", { provider: "claude-code", label }),
+  renameSubscriptionAccount: (id: number, label: string) =>
+    patch<SubscriptionAccount>(`/llm/subscription-accounts/${id}`, { label }),
+  deleteSubscriptionAccount: (id: number) => del<unknown>(`/llm/subscription-accounts/${id}`),
   saveLLMProfile: (p: {
     id?: number; // omit/0 = create; set = update that profile
     name: string;
@@ -1252,6 +1265,7 @@ export const api = {
     max_tokens_field?: string; // ""=max_tokens (default) | "max_completion_tokens" (openai format only)
     session_header_key?: string; // non-empty = send this HTTP header on every request, value = the current session id; "" = not sent
     user_agent?: string; // non-empty = override the User-Agent header on every request; "" = keep the default UA
+    subscription_account_id?: number | null; // claude-code only; null = default login
     custom_headers?: string; // static Bedrock gateway headers; values are write-only
     clear_custom_headers?: boolean;
     retry?: LLMRetryOverride; // this profile's retry override; all zeros = follow the global retry policy

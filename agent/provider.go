@@ -43,6 +43,9 @@ type Config struct {
 	// ChatGPTStore is the server's shared credential store. Sharing one instance
 	// keeps rotating refresh tokens serialized across all profile providers.
 	ChatGPTStore *chatgptplan.Store
+	// ClaudeConfigDir is the Claude Code config directory of the profile's
+	// subscription account; empty = the default login (claude-code only).
+	ClaudeConfigDir string
 	// Proxy routes all LLM requests through the given proxy URL (http/https/socks5,
 	// optionally with user:pass@ credentials). Empty means direct — it does NOT
 	// fall back to the standard *_PROXY environment variables.
@@ -429,7 +432,7 @@ func (c Config) NewProvider() (llm.Provider, error) {
 			}
 			return NewChatGPTPlanProvider(c, c.ChatGPTStore)
 		}
-		return NewClaudeCodeProvider(c.Model, c.ReasoningEffort)
+		return NewClaudeCodeProvider(c.Model, c.ReasoningEffort, c.ClaudeConfigDir)
 	}
 	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
 	if err != nil {

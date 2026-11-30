@@ -64,6 +64,16 @@ This is an internal CLI protocol and can change between CLI versions. If the
 probe fails, ARTEX offers alias suggestions and still lets you enter a model
 ID manually; **Test connection** verifies the selected model and effort.
 
+## Multiple Claude accounts
+
+Each `claude-code` profile can use its own claude.ai login. Add an account
+under System > LLM (or `POST /api/llm/subscription-accounts`), then run the
+`login_command` it shows. The config directory is derived from the account id
+as `$CLAUDE_CONFIG_DIR/accounts/<id>` (default `~/.claude/accounts/<id>`), is
+created with mode 0700 and is never taken from the client. Profiles without an
+account keep using the default login. Deleting an account removes only its own
+directory.
+
 ## Limits
 
 - This bridge uses Claude Code's structured output to select an ARTEX tool. It

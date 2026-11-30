@@ -482,6 +482,13 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
+	if p.Format == "claude-code" {
+		dir, err := claudeConfigDirFor(s.m.pg, p.SubscriptionAccountID)
+		if err != nil {
+			return cfg, false
+		}
+		cfg.ClaudeConfigDir = dir
+	}
 	s.applyProfileRetry(&cfg, p)
 	// Ollama profiles run keyless (local server); the other formats need a key.
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
@@ -670,6 +677,13 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.UserAgent = p.UserAgent
 	cfg.CustomHeaders = p.CustomHeaders
+	if p.Format == "claude-code" {
+		dir, err := claudeConfigDirFor(s.m.pg, p.SubscriptionAccountID)
+		if err != nil {
+			return cfg, false
+		}
+		cfg.ClaudeConfigDir = dir
+	}
 	s.applyProfileRetry(&cfg, p)
 	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
 		return cfg, false
@@ -1095,6 +1109,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/llm/chatgpt/login", s.pgChatGPTLogin)
 	mux.HandleFunc("POST /api/llm/chatgpt/logout", s.pgChatGPTLogout)
 	mux.HandleFunc("GET /api/llm/claude/status", s.pgClaudeCodeStatus)
+	mux.HandleFunc("GET /api/llm/subscription-accounts", s.pgListSubscriptionAccounts)
+	mux.HandleFunc("POST /api/llm/subscription-accounts", s.pgCreateSubscriptionAccount)
+	mux.HandleFunc("PATCH /api/llm/subscription-accounts/{id}", s.pgRenameSubscriptionAccount)
+	mux.HandleFunc("DELETE /api/llm/subscription-accounts/{id}", s.pgDeleteSubscriptionAccount)
 
 	// interception rule management
 	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)
@@ -1652,6 +1670,8 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		// Which request key carries the output cap (openai format only): "" = max_tokens,
 		// "max_completion_tokens" = the newer key. Omitted (nil) = the stored profile's choice.
 		MaxTokensField *string `json:"max_tokens_field"`
+		// claude-code only: nil = the stored profile's account (or the default login).
+		SubscriptionAccountID *int64 `json:"subscription_account_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1703,6 +1723,17 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
 	cfg.ChatGPTStore = s.chatgptStore
+	if req.SubscriptionAccountID == nil && stored != nil {
+		req.SubscriptionAccountID = stored.SubscriptionAccountID
+	}
+	if cfg.Format == agent.FormatClaudeCode {
+		dir, err := claudeConfigDirFor(s.m.pg, req.SubscriptionAccountID)
+		if err != nil {
+			writeErr(w, 400, "unknown subscription account")
+			return
+		}
+		cfg.ClaudeConfigDir = dir
+	}
 	// mirror production: send the SAME thinking params so a provider that rejects the
 	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
 	cfg.ThinkingType = req.ThinkingType

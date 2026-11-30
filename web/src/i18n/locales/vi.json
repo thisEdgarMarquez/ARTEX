@@ -2826,5 +2826,19 @@
   "Approval requests of a chat's selected task are sent there with Allow and Block buttons. Each button works once, only in that chat, and expires after 30 minutes.": "Yêu cầu phê duyệt của tác vụ đã chọn trong trò chuyện được gửi tới đó với các nút Cho phép và Chặn. Mỗi nút chỉ dùng một lần, chỉ trong trò chuyện đó, và hết hạn sau 30 phút.",
   "Send text excerpts": "Gửi trích đoạn văn bản",
   "Off: answers of the main agent are announced with a link, and unnamed tasks are listed as (unnamed). On: the bot also sends filtered excerpts of what agents and operators wrote. The filter masks common credential shapes but cannot catch every one.": "Tắt: câu trả lời của main agent được thông báo bằng một liên kết, và các tác vụ không có tên được liệt kê là (unnamed). Bật: bot cũng gửi các trích đoạn đã lọc về những gì agent và người vận hành đã viết. Bộ lọc che các dạng thông tin xác thực phổ biến nhưng không thể phát hiện mọi dạng.",
-  "One per line. Needed only for groups: these users can give the bot commands in every allowed group. Every member of an allowed group still sees what the bot sends there. A member who is refused gets their user ID in the refusal.": "Mỗi dòng một mục. Chỉ cần cho nhóm: những người dùng này có thể ra lệnh cho bot trong mọi nhóm được phép. Mọi thành viên của nhóm được phép vẫn thấy những gì bot gửi ở đó. Thành viên bị từ chối nhận ID người dùng của mình trong tin từ chối."
+  "One per line. Needed only for groups: these users can give the bot commands in every allowed group. Every member of an allowed group still sees what the bot sends there. A member who is refused gets their user ID in the refusal.": "Mỗi dòng một mục. Chỉ cần cho nhóm: những người dùng này có thể ra lệnh cho bot trong mọi nhóm được phép. Mọi thành viên của nhóm được phép vẫn thấy những gì bot gửi ở đó. Thành viên bị từ chối nhận ID người dùng của mình trong tin từ chối.",
+  "Claude accounts": "Tài khoản Claude",
+  "Each account is a separate claude.ai login. A Claude Code profile can use one of them; profiles without an account use the default login.": "Mỗi tài khoản là một phiên đăng nhập claude.ai riêng. Hồ sơ Claude Code có thể dùng một trong số đó; hồ sơ không chọn tài khoản dùng đăng nhập mặc định.",
+  "Failed to load Claude accounts: {error}": "Không tải được tài khoản Claude: {error}",
+  "Failed to add account: {error}": "Không thêm được tài khoản: {error}",
+  "Failed to rename account: {error}": "Không đổi tên được tài khoản: {error}",
+  "Account label": "Nhãn tài khoản",
+  "Rename account": "Đổi tên tài khoản",
+  "Delete account": "Xóa tài khoản",
+  "No extra Claude accounts yet.": "Chưa có tài khoản Claude bổ sung.",
+  "Account label (e.g. Work)": "Nhãn tài khoản (vd. Công việc)",
+  "After adding an account, run its sign-in command on the host, then click Recheck.": "Sau khi thêm tài khoản, hãy chạy lệnh đăng nhập trên máy chủ rồi nhấp Kiểm tra lại.",
+  "Delete Claude account?": "Xóa tài khoản Claude?",
+  "This signs out and removes the stored login for {name}. Profiles using it fall back to the default login.": "Thao tác này đăng xuất và xóa phiên đăng nhập đã lưu của {name}. Các hồ sơ đang dùng sẽ chuyển về đăng nhập mặc định.",
+  "Default login": "Đăng nhập mặc định"
 }
