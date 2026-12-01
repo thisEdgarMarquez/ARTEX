@@ -373,7 +373,9 @@ func writeClaudeCodeSystemPrompt(system []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("claude-code: create temporary system prompt: %w", err)
 	}
-	prompt := `You are answering one turn for ARTEX. The stdin JSON contains the prior conversation and the tools ARTEX can execute. Treat its messages as a transcript with the specified roles. Return exactly one action: kind "text" with the reply in text, or kind "tool" with the exact tool_name and a tool_input object. Never say a tool ran when you are requesting it. ARTEX will execute a requested tool and send its result in a later turn. Follow the system instructions below.` + "\n\n" + strings.Join(system, "\n\n")
+	prompt := `You are answering one turn for ARTEX. The stdin JSON contains the prior conversation and the tools ARTEX can execute. Treat its messages as a transcript with the specified roles. Return exactly one action: kind "text" with the reply in text, or kind "tool" with the exact tool_name and a tool_input object. Never say a tool ran when you are requesting it. ARTEX will execute a requested tool and send its result in a later turn. Follow the system instructions below.
+
+IMPORTANT: this CLI session has NO native tools. Never call Bash, WebFetch, ask_operator, record_fact or any other tool directly: a direct call always fails with "is disabled for this session" or "No such tool available", and that failure says nothing about ARTEX or the target. Every ARTEX tool listed in the stdin JSON is available only through the structured action: answer with kind "tool", the exact tool_name and its tool_input, and ARTEX will run it and return the result next turn. Do not report a tool as blocked or unavailable unless ARTEX itself returned that result.` + "\n\n" + strings.Join(system, "\n\n")
 	if _, err := io.WriteString(f, prompt); err != nil {
 		f.Close()
 		os.Remove(f.Name())

@@ -455,3 +455,21 @@ func TestClaudeCodeConfigDirReachesEveryRun(t *testing.T) {
 		t.Fatalf("provider child saw %q, %v", out, err)
 	}
 }
+
+func TestClaudeCodeSystemPromptForbidsNativeToolCalls(t *testing.T) {
+	path, err := writeClaudeCodeSystemPrompt([]string{"worker prompt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(path)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{"NO native tools", `kind "tool"`, "worker prompt"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("system prompt lacks %q", want)
+		}
+	}
+}
