@@ -76,6 +76,9 @@ func TestSealedEnvironmentHandoff(t *testing.T) {
 		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": "/var/run/secrets/token-file",
 		"AWS_WEB_IDENTITY_TOKEN_FILE":            "/var/run/secrets/token",
 		"AWS_ROLE_ARN":                           "arn:aws:iam::123456789012:role/test",
+		// artex-runner's bearer token: the only service that mounts
+		// /var/run/docker.sock and can create/destroy sandbox workers.
+		"ARTEX_RUNNER_TOKEN": "synthetic-runner-token",
 	}
 	env := os.Environ()
 	for k, v := range want {

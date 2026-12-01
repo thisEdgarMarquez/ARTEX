@@ -26,16 +26,27 @@ const (
 	llmRecordsMigration         = "0001_llm_records.sql"
 	llmUsageMigration           = "0002_llm_usage.sql"
 	legacySubscriptionMigration = "0016_subscription_profiles.sql"
-	subscriptionMigration       = "0025_subscription_profiles.sql"
-	accountsMigration           = "0026_subscription_accounts.sql"
+	subscriptionMigration       = "0027_subscription_profiles.sql"
+	accountsMigration           = "0028_subscription_accounts.sql"
 	egressMigration             = "0024_task_scope_egress.sql"
+	// Upstream migrations that claimed 0025/0026 out from under the fork's
+	// second attempt at those numbers (see forkIntermediate* below).
+	companyScopeApprovedMigration       = "0025_company_scope_approved.sql"
+	assetInterceptDomainSuffixMigration = "0026_asset_intercept_domain_suffix.sql"
 
 	// subscriptionVersion is where subscription profiles live now that upstream
-	// owns 0024 (task_scope_egress).
-	subscriptionVersion = 25
-	// Names under which fork databases recorded these files before the renumber.
+	// owns 0024 (task_scope_egress), 0025 (company_scope_approved) and 0026
+	// (asset_intercept_domain_suffix).
+	subscriptionVersion = 27
+	// Names under which fork databases recorded these files before the first
+	// renumber (24/25, when upstream had only taken 0024).
 	forkOldSubscriptionName = "0024_subscription_profiles.sql"
 	forkOldAccountsName     = "0025_subscription_accounts.sql"
+	// Names under which fork databases recorded these files after the first
+	// renumber (25/26) and before the second one (27/28, this merge), once
+	// upstream also took 0025 and 0026.
+	forkIntermediateSubscriptionName = "0025_subscription_profiles.sql"
+	forkIntermediateAccountsName     = "0026_subscription_accounts.sql"
 )
 
 // migrationsFS is the embedded migrations directory, rooted so file names are
@@ -127,6 +138,9 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	if err := upgradeForkNumbering(ctx, conn, migrations); err != nil {
 		return fmt.Errorf("renumber fork subscription migrations: %w", err)
 	}
+	if err := upgradeForkNumbering2(ctx, conn, migrations); err != nil {
+		return fmt.Errorf("renumber fork subscription migrations again: %w", err)
+	}
 
 	type appliedRow struct{ name, checksum string }
 	applied := map[int]appliedRow{}
@@ -194,11 +208,13 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 }
 
 // The fork shipped subscription profiles as 0016 and later as 0018 before
-// upstream assigned those versions to other changes (0020 to 0024 went to
-// chat-bridge, planner, target-gate and scope-approval migrations). Reconcile only the exact
-// published SQL and complete history up to the subscription version. Moving
-// that row to 0025 and applying the missing upstream migrations share one
-// transaction, so a failure leaves the old fork record intact.
+// upstream assigned those versions to other changes (0020 to 0026 went to
+// chat-bridge, planner, target-gate, scope-approval, task-scope-egress,
+// company-scope-approval and asset-intercept migrations). Reconcile only the
+// exact published SQL and complete history up to the subscription version.
+// Moving that row to subscriptionVersion and applying the missing upstream
+// migrations share one transaction, so a failure leaves the old fork record
+// intact.
 func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, migrations []migration) error {
 	byVersion := make(map[int]migration, len(migrations))
 	for _, m := range migrations {
@@ -222,6 +238,8 @@ func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, mig
 		22: "0022_target_gate_backfill.sql",
 		23: "0023_task_scope_operator_approval.sql",
 		24: egressMigration,
+		25: companyScopeApprovedMigration,
+		26: assetInterceptDomainSuffixMigration,
 	}
 	legacyVersion := 0
 	var legacyChecksum string
@@ -296,12 +314,12 @@ func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, mig
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	result, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=25, name=$1 WHERE version=$2 AND name=$3 AND checksum=$4`, subscription.name, legacyVersion, legacyNames[legacyVersion], legacyChecksum)
+	result, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=$1, name=$2 WHERE version=$3 AND name=$4 AND checksum=$5`, subscription.version, subscription.name, legacyVersion, legacyNames[legacyVersion], legacyChecksum)
 	if err != nil {
-		return fmt.Errorf("move subscription record to version 25: %w", err)
+		return fmt.Errorf("move subscription record to version %d: %w", subscription.version, err)
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return fmt.Errorf("move subscription record to version 25: expected one row, got %d (%v)", n, err)
+		return fmt.Errorf("move subscription record to version %d: expected one row, got %d (%v)", subscription.version, n, err)
 	}
 	for version := legacyVersion; version < subscription.version; version++ {
 		m := byVersion[version]
@@ -322,6 +340,12 @@ func upgradeLegacySubscriptionMigration(ctx context.Context, conn *sql.Conn, mig
 // (25 first, to avoid the primary key clash) and upstream's 0024 is applied and
 // recorded, all in one transaction. Any deviation from the exact published
 // history is an error and nothing is changed.
+//
+// The rows land under forkIntermediateSubscriptionName/forkIntermediateAccountsName
+// here, not under subscriptionMigration/accountsMigration: those constants now
+// point at 0027/0028 (upstream has since also taken 0025/0026 — see
+// upgradeForkNumbering2, which picks up exactly the 25/26 state this function
+// leaves behind and finishes the job).
 func upgradeForkNumbering(ctx context.Context, conn *sql.Conn, migrations []migration) error {
 	var name string
 	err := conn.QueryRowContext(ctx, `SELECT COALESCE(name,'') FROM schema_migrations WHERE version=24`).Scan(&name)
@@ -398,8 +422,8 @@ func upgradeForkNumbering(ctx context.Context, conn *sql.Conn, migrations []migr
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	move := func(from, to int, oldName string, m migration) error {
-		res, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=$1, name=$2 WHERE version=$3 AND name=$4 AND checksum=$5`, to, m.name, from, oldName, m.checksum)
+	move := func(from, to int, oldName, newName, checksum string) error {
+		res, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=$1, name=$2 WHERE version=$3 AND name=$4 AND checksum=$5`, to, newName, from, oldName, checksum)
 		if err != nil {
 			return fmt.Errorf("move version %d to %d: %w", from, to, err)
 		}
@@ -409,11 +433,11 @@ func upgradeForkNumbering(ctx context.Context, conn *sql.Conn, migrations []migr
 		return nil
 	}
 	if len(got) == 25 {
-		if err := move(25, 26, forkOldAccountsName, accounts); err != nil {
+		if err := move(25, 26, forkOldAccountsName, forkIntermediateAccountsName, accounts.checksum); err != nil {
 			return err
 		}
 	}
-	if err := move(24, 25, forkOldSubscriptionName, subscription); err != nil {
+	if err := move(24, 25, forkOldSubscriptionName, forkIntermediateSubscriptionName, subscription.checksum); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, egress.sql); err != nil {
@@ -421,6 +445,132 @@ func upgradeForkNumbering(ctx context.Context, conn *sql.Conn, migrations []migr
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, checksum) VALUES ($1, $2, $3)`, egress.version, egress.name, egress.checksum); err != nil {
 		return fmt.Errorf("record %s: %w", egress.name, err)
+	}
+	return tx.Commit()
+}
+
+// Upstream advanced again and took 0025 and 0026 too — the exact numbers
+// upgradeForkNumbering had just moved the fork's subscription profiles and
+// subscription accounts migrations to. upgradeForkNumbering is atomic, so a
+// database that ran it has both rows (or just the profiles row, if it never
+// ran the accounts migration) under the intermediate names; nothing in
+// between is possible. Fork databases recorded as 25/26 under those
+// intermediate names are moved again, to 27/28 (28 first, to avoid the
+// primary key clash), and upstream's 0025 and 0026 are applied and recorded,
+// all in one transaction. Any deviation from the exact published history is
+// an error and nothing is changed.
+func upgradeForkNumbering2(ctx context.Context, conn *sql.Conn, migrations []migration) error {
+	var name string
+	err := conn.QueryRowContext(ctx, `SELECT COALESCE(name,'') FROM schema_migrations WHERE version=25`).Scan(&name)
+	if err == sql.ErrNoRows || (err == nil && name != forkIntermediateSubscriptionName) {
+		return nil // fresh, upstream-only or already renumbered
+	}
+	if err != nil {
+		return fmt.Errorf("read version 25: %w", err)
+	}
+	byVersion := make(map[int]migration, len(migrations))
+	for _, m := range migrations {
+		byVersion[m.version] = m
+	}
+	companyScope, ok1 := byVersion[25]
+	assetIntercept, ok2 := byVersion[26]
+	subscription, ok3 := byVersion[subscriptionVersion]
+	accounts, ok4 := byVersion[subscriptionVersion+1]
+	if !ok1 || !ok2 || !ok3 || !ok4 ||
+		companyScope.name != companyScopeApprovedMigration || assetIntercept.name != assetInterceptDomainSuffixMigration ||
+		subscription.name != subscriptionMigration || accounts.name != accountsMigration {
+		return nil // manifest without the renumbered fork migrations
+	}
+
+	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	type row struct {
+		version        int
+		name, checksum string
+	}
+	var got []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.version, &r.name, &r.checksum); err != nil {
+			rows.Close()
+			return fmt.Errorf("read applied migrations: %w", err)
+		}
+		got = append(got, r)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	if len(got) != 25 && len(got) != 26 {
+		return fmt.Errorf("expected applied versions 1 through 25 (or 26) in order, found %d rows", len(got))
+	}
+	for i, r := range got {
+		if r.version != i+1 {
+			return fmt.Errorf("expected applied versions 1 through %d in order, found gap or extra at version %d", len(got), r.version)
+		}
+		var wantName, wantSum string
+		switch r.version {
+		case 25:
+			wantName, wantSum = forkIntermediateSubscriptionName, subscription.checksum
+		case 26:
+			wantName, wantSum = forkIntermediateAccountsName, accounts.checksum
+		default:
+			m, ok := byVersion[r.version]
+			if !ok {
+				return fmt.Errorf("applied version %04d is missing from this binary", r.version)
+			}
+			wantName, wantSum = m.name, m.checksum
+		}
+		if r.name != wantName {
+			return fmt.Errorf("applied version %04d: database records %s, expected %s", r.version, r.name, wantName)
+		}
+		if r.checksum != wantSum {
+			return fmt.Errorf("applied version %04d (%s): checksum differs from this binary (database %s, file %s)", r.version, r.name, r.checksum, wantSum)
+		}
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	move := func(from, to int, oldName, newName, checksum string) error {
+		res, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=$1, name=$2 WHERE version=$3 AND name=$4 AND checksum=$5`, to, newName, from, oldName, checksum)
+		if err != nil {
+			return fmt.Errorf("move version %d to %d: %w", from, to, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("move version %d to %d: expected one row, got %d (%v)", from, to, n, err)
+		}
+		return nil
+	}
+	apply := func(m migration) error {
+		// No args lets pgx execute the migration's multiple SQL statements.
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			return fmt.Errorf("apply %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, checksum) VALUES ($1, $2, $3)`, m.version, m.name, m.checksum); err != nil {
+			return fmt.Errorf("record %s: %w", m.name, err)
+		}
+		return nil
+	}
+	if len(got) == 26 {
+		if err := move(26, subscriptionVersion+1, forkIntermediateAccountsName, accounts.name, accounts.checksum); err != nil {
+			return err
+		}
+	}
+	if err := move(25, subscriptionVersion, forkIntermediateSubscriptionName, subscription.name, subscription.checksum); err != nil {
+		return err
+	}
+	if err := apply(companyScope); err != nil {
+		return err
+	}
+	if err := apply(assetIntercept); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
