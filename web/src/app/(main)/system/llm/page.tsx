@@ -668,7 +668,7 @@ function ProfileSheet({
     setModelNotes({});
     setModelQuery("");
     try {
-      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
+      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId, accountNum);
       if (requestID !== modelRequest.current) return;
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
