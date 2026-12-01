@@ -1613,6 +1613,7 @@ export default function LLMPage() {
 
         <TabsContent value="profiles" className="mt-4">
           <ClaudeAccountsPanel
+            profiles={profiles}
             onChanged={() => {
               void load();
               void loadLogins();
@@ -1671,6 +1672,13 @@ export default function LLMPage() {
 
                     <div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-muted-foreground text-xs">
                       {p.api_key_hint && <span>{p.api_key_hint}</span>}
+                      {p.format === "claude-code" &&
+                        !p.subscription_account_id &&
+                        Object.keys(accountStates).length > 0 && (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            {t("No Claude account: uses the default login")}
+                          </span>
+                        )}
                       <span>{t("{rps}/s · {rpm}/min", { rps: p.rate_per_second, rpm: p.rate_per_minute })}</span>
                       {p.proxy && <span className="truncate">{t("Proxy {proxy}", { proxy: p.proxy })}</span>}
                       {p.reasoning_effort && (

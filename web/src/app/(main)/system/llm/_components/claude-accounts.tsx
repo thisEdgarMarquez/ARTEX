@@ -31,7 +31,14 @@ import type { SubscriptionAccount } from "@/lib/types";
 const MAX_LABEL = 60;
 export const DEFAULT_ACCOUNT = "default";
 
-export function ClaudeAccountsPanel({ onChanged }: { onChanged?: () => void }) {
+export function ClaudeAccountsPanel({
+  onChanged,
+  profiles = [],
+}: {
+  onChanged?: () => void;
+  /** Saved profiles, so deleting an account can name the ones it would orphan. */
+  profiles?: { name: string; format: string; subscription_account_id?: number | null }[];
+}) {
   const [accounts, setAccounts] = React.useState<SubscriptionAccount[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [newLabel, setNewLabel] = React.useState("");
@@ -87,6 +94,10 @@ export function ClaudeAccountsPanel({ onChanged }: { onChanged?: () => void }) {
       setBusy(false);
     }
   }
+
+  const linkedProfiles = deleting
+    ? profiles.filter((x) => x.format === "claude-code" && x.subscription_account_id === deleting.id)
+    : [];
 
   async function confirmDelete() {
     if (!deleting || busy) return;
@@ -243,6 +254,14 @@ export function ClaudeAccountsPanel({ onChanged }: { onChanged?: () => void }) {
               {t(
                 "This signs out and removes the stored login for {name}. Profiles using it fall back to the default login.",
                 { name: deleting?.label ?? "" },
+              )}
+              {linkedProfiles.length > 0 && (
+                <span className="mt-2 block font-medium text-amber-600 dark:text-amber-400">
+                  {t(
+                    "Used by: {names}. These profiles will lose their account and fall back to the default login, which may not be signed in.",
+                    { names: linkedProfiles.map((x) => x.name).join(", ") },
+                  )}
+                </span>
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>

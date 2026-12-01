@@ -2839,6 +2839,8 @@
   "Account label (e.g. Work)": "Nhãn tài khoản (vd. Công việc)",
   "After adding an account, run its sign-in command on the host, then click Recheck.": "Sau khi thêm tài khoản, hãy chạy lệnh đăng nhập trên máy chủ rồi nhấp Kiểm tra lại.",
   "Delete Claude account?": "Xóa tài khoản Claude?",
+  "Used by: {names}. These profiles will lose their account and fall back to the default login, which may not be signed in.": "Hồ sơ đang dùng: {names}. Các hồ sơ này sẽ mất tài khoản và chuyển sang đăng nhập mặc định, có thể chưa được đăng nhập.",
+  "No Claude account: uses the default login": "Không có tài khoản Claude: dùng đăng nhập mặc định",
   "This signs out and removes the stored login for {name}. Profiles using it fall back to the default login.": "Thao tác này đăng xuất và xóa phiên đăng nhập đã lưu của {name}. Các hồ sơ đang dùng sẽ chuyển về đăng nhập mặc định.",
   "Default login": "Đăng nhập mặc định"
 }

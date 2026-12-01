@@ -2839,6 +2839,8 @@
   "Account label (e.g. Work)": "账户标签（例如 工作）",
   "After adding an account, run its sign-in command on the host, then click Recheck.": "添加账户后，请在主机上运行其登录命令，然后点击重新检查。",
   "Delete Claude account?": "删除 Claude 账户？",
+  "Used by: {names}. These profiles will lose their account and fall back to the default login, which may not be signed in.": "使用它的配置：{names}。这些配置将失去账户并回退到默认登录，而默认登录可能尚未登录。",
+  "No Claude account: uses the default login": "无 Claude 账户：使用默认登录",
   "This signs out and removes the stored login for {name}. Profiles using it fall back to the default login.": "这会登出并删除 {name} 已保存的登录。使用它的配置将回退到默认登录。",
   "Default login": "默认登录"
 }

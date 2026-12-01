@@ -2839,6 +2839,8 @@
   "Account label (e.g. Work)": "Hesap etiketi (ör. İş)",
   "After adding an account, run its sign-in command on the host, then click Recheck.": "Hesabı ekledikten sonra oturum açma komutunu ana makinede çalıştırın, ardından Yeniden kontrol et'e tıklayın.",
   "Delete Claude account?": "Claude hesabı silinsin mi?",
+  "Used by: {names}. These profiles will lose their account and fall back to the default login, which may not be signed in.": "Kullanan profiller: {names}. Bu profiller hesabını kaybeder ve oturumu açık olmayabilecek varsayılan girişe döner.",
+  "No Claude account: uses the default login": "Claude hesabı yok: varsayılan giriş kullanılır",
   "This signs out and removes the stored login for {name}. Profiles using it fall back to the default login.": "Bu işlem {name} için kayıtlı oturumu kapatır ve kaldırır. Bunu kullanan profiller varsayılan girişe döner.",
   "Default login": "Varsayılan giriş"
 }
