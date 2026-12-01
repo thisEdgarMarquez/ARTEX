@@ -50,11 +50,16 @@ It contains reusable credentials, so protect it and back it up separately from
 ARTEX's PostgreSQL, `data/`, and `keys/` backups.
 
 The adapter runs `claude -p` with restricted tools, no user/project/local
-settings or their hooks, no MCP servers, a neutral temporary working directory, and
-no CLI session persistence. It passes ARTEX's
-conversation through stdin and asks Claude Code for one structured action:
-either a reply or a request for one ARTEX tool. ARTEX executes any requested
-tool and calls the provider again with the result. The adapter removes
+settings or their hooks, a neutral temporary working directory, and no CLI
+session persistence. It passes ARTEX's conversation through stdin and gives
+Claude Code a single real MCP server (`--mcp-config`, `--allowedTools
+mcp__artex__*`) listing exactly the ARTEX tools available this turn, so the
+model calls one with its own native tool-calling instead of any custom text
+convention. That MCP server is the ARTEX binary itself, re-invoked through a
+hidden subcommand (`__artex-mcp-bridge-serve`); it never executes a tool —
+it only captures the one call the model made and ends the CLI run, handing
+the request back to ARTEX, which executes it and calls the provider again
+with the result, exactly as for a plain-text reply. The adapter removes
 inherited API-key and third-party provider environment overrides from the
 Claude child process so they cannot silently supersede the subscription login.
 It passes the selected effort via the CLI's `--effort` flag. The model picker
@@ -76,11 +81,12 @@ directory.
 
 ## Limits
 
-- This bridge uses Claude Code's structured output to select an ARTEX tool. It
-  does not use the native MCP tool relay in Hermes; tool choice may be less
-  reliable, especially with many or complex tool schemas.
 - The CLI finishes each action before ARTEX receives it. ARTEX's stream events
   are therefore buffered, and there is one tool request per CLI invocation.
+- Token usage is not reported for a turn that ends in a tool call: the CLI is
+  terminated the moment the bridge captures the call, before it would have
+  printed its own final usage summary. A plain-text turn still reports usage
+  normally.
 - Claude Code's own prompt/session handling may differ from ARTEX's native API
   providers. The adapter does not honor ARTEX HTTP proxy, max-token, thinking
   switch, or request-rate settings. Available effort levels depend on the

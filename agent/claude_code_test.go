@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,52 @@ import (
 
 	"github.com/Autumn-27/norma/llm"
 )
+
+// writeFakeBridgeCall simulates what the real MCP bridge subprocess
+// (agent/claude_code_mcp_bridge.go) does on a native "tools/call": it locates
+// the result file this Complete() call reserved (via the --mcp-config file
+// passed to the CLI) and writes the captured call there, exactly as the real
+// bridge would just before ending the CLI run.
+func writeFakeBridgeCall(t *testing.T, args []string, toolName string, toolInput json.RawMessage) {
+	t.Helper()
+	idx := -1
+	for i, a := range args {
+		if a == "--mcp-config" {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 || idx+1 >= len(args) {
+		t.Fatalf("missing --mcp-config in args: %v", args)
+	}
+	data, err := os.ReadFile(args[idx+1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv, ok := cfg.MCPServers[claudeCodeMCPServerName]
+	if !ok {
+		t.Fatalf("mcp config missing %q server: %s", claudeCodeMCPServerName, data)
+	}
+	resultFile := srv.Env[envMCPBridgeResultFile]
+	if resultFile == "" {
+		t.Fatalf("mcp config missing %s", envMCPBridgeResultFile)
+	}
+	b, err := json.Marshal(claudeCodeBridgeCall{ToolName: toolName, ToolInput: toolInput})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resultFile, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestClaudeCodeToolRoundTrip(t *testing.T) {
 	var inferenceArgs []string
@@ -19,7 +66,10 @@ func TestClaudeCodeToolRoundTrip(t *testing.T) {
 			return []byte(`{"loggedIn":true,"authMethod":"claude.ai"}`), nil
 		}
 		inferenceArgs, inferenceInput = args, input
-		return []byte(`{"is_error":false,"structured_output":{"kind":"tool","tool_name":"read_file","tool_input":{"path":"README.md"}},"usage":{"input_tokens":15,"output_tokens":7}}`), nil
+		writeFakeBridgeCall(t, args, "read_file", json.RawMessage(`{"path":"README.md"}`))
+		// The real bridge ends the CLI run (SIGTERM) right after capturing the
+		// call; the run error is expected and must not block the tool_use result.
+		return nil, fmt.Errorf("signal: terminated")
 	}}
 	req := llm.CompletionRequest{
 		System: []string{"You are a file reviewer."},
@@ -28,17 +78,17 @@ func TestClaudeCodeToolRoundTrip(t *testing.T) {
 		},
 		Tools: []llm.ToolSchema{{Name: "read_file", Description: "Read a file", InputSchema: map[string]any{"type": "object"}}},
 	}
-	msg, stop, usage, err := p.Complete(t.Context(), req)
+	msg, stop, _, err := p.Complete(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stop != "tool_use" || usage.InputTokens != 15 || usage.OutputTokens != 7 {
-		t.Fatalf("stop=%q usage=%+v", stop, usage)
+	if stop != "tool_use" {
+		t.Fatalf("stop=%q", stop)
 	}
 	if uses := msg.ToolUses(); len(uses) != 1 || uses[0].Name != "read_file" || string(uses[0].Input) != `{"path":"README.md"}` || uses[0].ID == "" {
 		t.Fatalf("tool uses = %+v", uses)
 	}
-	for _, want := range []string{"--restricted", "--tools", "--setting-sources", "--strict-mcp-config", "--disallowedTools", "--no-session-persistence", "--max-turns", "--json-schema", "--system-prompt-file"} {
+	for _, want := range []string{"--restricted", "--tools", "--setting-sources", "--strict-mcp-config", "--mcp-config", "--allowedTools", "--no-session-persistence", "--max-turns", "--system-prompt-file"} {
 		if !containsString(inferenceArgs, want) {
 			t.Errorf("CLI args missing %q: %v", want, inferenceArgs)
 		}
@@ -50,20 +100,22 @@ func TestClaudeCodeToolRoundTrip(t *testing.T) {
 	}
 	for i, arg := range inferenceArgs {
 		if arg == "--max-turns" && (i+1 >= len(inferenceArgs) || inferenceArgs[i+1] != "8") {
-			t.Errorf("want eight-turn structured-output budget; args: %v", inferenceArgs)
+			t.Errorf("want eight-turn budget; args: %v", inferenceArgs)
+		}
+		if arg == "--allowedTools" && (i+1 >= len(inferenceArgs) || inferenceArgs[i+1] != "mcp__"+claudeCodeMCPServerName+"__*") {
+			t.Errorf("want allowedTools scoped to the artex MCP bridge; args: %v", inferenceArgs)
 		}
 	}
 	if len(inferenceArgs) == 0 || !strings.Contains(inferenceArgs[len(inferenceArgs)-1], "stdin") {
 		t.Fatalf("CLI invocation must include an explicit stdin prompt: %v", inferenceArgs)
 	}
 	var payload struct {
-		Messages []llm.Message    `json:"messages"`
-		Tools    []llm.ToolSchema `json:"tools"`
+		Messages []llm.Message `json:"messages"`
 	}
 	if err := json.Unmarshal([]byte(inferenceInput), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Messages) != 1 || payload.Messages[0].Text() != "Read the readme" || len(payload.Tools) != 1 {
+	if len(payload.Messages) != 1 || payload.Messages[0].Text() != "Read the readme" {
 		t.Fatalf("input not preserved: %s", inferenceInput)
 	}
 }
@@ -116,7 +168,7 @@ func TestClaudeCodeSuccessfulAnswerCanMentionUsageLimit(t *testing.T) {
 		if len(args) > 1 && args[0] == "auth" {
 			return []byte(`{"loggedIn":true,"authMethod":"claude.ai"}`), nil
 		}
-		return []byte(`{"is_error":false,"structured_output":{"kind":"text","text":"The message says usage limit reached."}}`), nil
+		return []byte(`{"is_error":false,"result":"The message says usage limit reached."}`), nil
 	}}
 	msg, stop, _, err := p.Complete(t.Context(), llm.CompletionRequest{})
 	if err != nil || stop != "end_turn" || msg.Text() != "The message says usage limit reached." {
@@ -139,7 +191,8 @@ func TestClaudeCodeStreamReassemblesToolUse(t *testing.T) {
 		if len(args) > 1 && args[0] == "auth" {
 			return []byte(`{"loggedIn":true,"authMethod":"claude.ai"}`), nil
 		}
-		return []byte(`{"is_error":false,"structured_output":{"kind":"tool","tool_name":"read_file","tool_input":{"path":"README.md"}},"usage":{"input_tokens":15,"output_tokens":7}}`), nil
+		writeFakeBridgeCall(t, args, "read_file", json.RawMessage(`{"path":"README.md"}`))
+		return nil, fmt.Errorf("signal: terminated")
 	}}
 	a := llm.NewAccumulator()
 	for event, err := range p.Stream(t.Context(), llm.CompletionRequest{Tools: []llm.ToolSchema{{Name: "read_file"}}}) {
@@ -149,8 +202,8 @@ func TestClaudeCodeStreamReassemblesToolUse(t *testing.T) {
 		a.Add(event)
 	}
 	msg := a.Message()
-	if a.StopReason != "tool_use" || a.Usage.InputTokens != 15 || len(msg.ToolUses()) != 1 || msg.ToolUses()[0].Name != "read_file" {
-		t.Fatalf("stop=%q usage=%+v message=%+v", a.StopReason, a.Usage, msg)
+	if a.StopReason != "tool_use" || len(msg.ToolUses()) != 1 || msg.ToolUses()[0].Name != "read_file" {
+		t.Fatalf("stop=%q message=%+v", a.StopReason, msg)
 	}
 }
 
@@ -159,7 +212,8 @@ func TestClaudeCodeRejectsUnknownTool(t *testing.T) {
 		if len(args) > 1 && args[0] == "auth" {
 			return []byte(`{"loggedIn":true,"authMethod":"claude.ai"}`), nil
 		}
-		return []byte(`{"is_error":false,"structured_output":{"kind":"tool","tool_name":"made_up","tool_input":{}}}`), nil
+		writeFakeBridgeCall(t, args, "made_up", json.RawMessage(`{}`))
+		return nil, fmt.Errorf("signal: terminated")
 	}}
 	_, _, _, err := p.Complete(t.Context(), llm.CompletionRequest{Tools: []llm.ToolSchema{{Name: "read_file"}}})
 	if err == nil || !strings.Contains(err.Error(), "unknown tool") {
@@ -172,9 +226,38 @@ func TestClaudeCodeScrubsAuthenticationOverrides(t *testing.T) {
 		"PATH=C:\\bin", "ANTHROPIC_API_KEY=secret", "claude_code_simple=1",
 		"ANTHROPIC_BASE_URL=https://gateway.example", "CLAUDE_CODE_USE_BEDROCK=1",
 		"CLAUDE_CODE_EFFORT_LEVEL=max",
-		"ARTEX_TEST=kept",
+		"NOT_ARTEX_KEPT=kept",
 	})
-	if len(got) != 2 || got[0] != "PATH=C:\\bin" || got[1] != "ARTEX_TEST=kept" {
+	if len(got) != 2 || got[0] != "PATH=C:\\bin" || got[1] != "NOT_ARTEX_KEPT=kept" {
+		t.Fatalf("unexpected child env: %v", got)
+	}
+}
+
+// Regression test for a real secret-leak gap found during review: server's
+// ScrubSecretEnv is the primary control (it unsets named ARTEX secrets from
+// the whole process before any child can inherit them), but this bridge
+// subprocess must not depend solely on that running first. A word-pattern
+// denylist missed ARTEX_LLM_CUSTOM_HEADERS/PROXY/BASE_URL (none contain
+// TOKEN/SECRET/PASSWORD/KEY/DSN, yet all three can carry credentials); since
+// the claude-code CLI and its MCP bridge need no ARTEX_ variable at all
+// (agent/claude_code_mcp_bridge.go's own two get injected through
+// --mcp-config's "env" field, not inherited from this process), the fix drops
+// every ARTEX_-prefixed name unconditionally rather than matching words.
+func TestClaudeCodeEnvDropsAllARTEXVars(t *testing.T) {
+	got := claudeCodeEnv([]string{
+		"PATH=/bin",
+		"ARTEX_RUNNER_TOKEN=sandbox-bearer-token",
+		"ARTEX_PG_DSN=postgres://u:p@host/db",
+		"ARTEX_PG_PASSWORD=hunter2",
+		"ARTEX_SECRET_KEY=deadbeef",
+		"ARTEX_LLM_API_KEY=sk-live",
+		"ARTEX_LLM_CUSTOM_HEADERS=X-Example-Secret: s3cr3t",
+		"ARTEX_LLM_PROXY=http://proxyuser:proxypass@proxy.internal:3128",
+		"ARTEX_LLM_BASE_URL=https://apiuser:apipass@llm.internal/v1",
+		"ARTEX_RUNNER_URL=http://artex-runner:8789",
+		"ARTEX_TASK_ID=kept-but-still-dropped",
+	})
+	if len(got) != 1 || got[0] != "PATH=/bin" {
 		t.Fatalf("unexpected child env: %v", got)
 	}
 }
@@ -220,7 +303,7 @@ func TestClaudeCodeEffortFromConfig(t *testing.T) {
 				if found != tc.want {
 					t.Errorf("effort flag present = %v; want %v", found, tc.want)
 				}
-				return []byte(`{"is_error":false,"structured_output":{"kind":"text","text":"OK"}}`), nil
+				return []byte(`{"is_error":false,"result":"OK"}`), nil
 			}
 			if _, _, _, err := p.Complete(t.Context(), llm.CompletionRequest{}); err != nil {
 				t.Fatal(err)
@@ -325,10 +408,11 @@ func TestClaudeCodeExitDiagnostics(t *testing.T) {
 		{"policy-403", "policy"},
 		{"policy-stderr", "policy"},
 		{"policy-prompt", "unknown"},
+		{"mcp-bridge", "mcp-bridge"},
 		{"unknown", "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("ARTEX_CLAUDE_EXIT_TEST", tc.name)
+			t.Setenv("CC_TEST_EXIT_CASE", tc.name)
 			_, err := claudeCodeCommand(os.Args[0], "")(t.Context(), []string{"-test.run=^TestClaudeCodeExitHelper$"}, "")
 			if err == nil || !strings.Contains(err.Error(), "category: "+tc.category) {
 				t.Fatalf("exit diagnostic = %v; want category %q", err, tc.category)
@@ -345,7 +429,7 @@ func TestClaudeCodeExitDiagnostics(t *testing.T) {
 func TestClaudeCodeExitQuotaPreserved(t *testing.T) {
 	for _, mode := range []string{"quota-stderr", "quota-stdout"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("ARTEX_CLAUDE_EXIT_TEST", mode)
+			t.Setenv("CC_TEST_EXIT_CASE", mode)
 			out, err := claudeCodeCommand(os.Args[0], "")(t.Context(), []string{"-test.run=^TestClaudeCodeExitHelper$"}, "")
 			if !isClaudeSubscriptionLimit(string(out)) {
 				t.Fatalf("quota marker missing from CLI result: %s", out)
@@ -360,7 +444,7 @@ func TestClaudeCodeExitQuotaPreserved(t *testing.T) {
 	}
 }
 func TestClaudeCodeExitHelper(t *testing.T) {
-	switch os.Getenv("ARTEX_CLAUDE_EXIT_TEST") {
+	switch os.Getenv("CC_TEST_EXIT_CASE") {
 	case "auth":
 		_, _ = os.Stdout.WriteString(`{"is_error":true,"subtype":"error_during_execution","result":"Authentication failed: secret_token_123 /private/secret/path"}`)
 	case "network":
@@ -389,6 +473,8 @@ func TestClaudeCodeExitHelper(t *testing.T) {
 		_, _ = os.Stderr.WriteString("content_filter: secret_token_123 /private/secret/path")
 	case "policy-prompt":
 		_, _ = os.Stdout.WriteString(`{"is_error":false,"result":"The user asked about a policy violation. secret_token_123 /private/secret/path"}`)
+	case "mcp-bridge":
+		_, _ = os.Stderr.WriteString("artex-mcp-bridge: read tools file: open /tmp/x: permission denied")
 	case "print-config-dir":
 		_, _ = os.Stdout.WriteString(os.Getenv("CLAUDE_CONFIG_DIR"))
 		return
@@ -424,7 +510,7 @@ func TestClaudeCodeChildEnvPinsConfigDir(t *testing.T) {
 }
 
 func TestClaudeCodePassesConfigDirToChild(t *testing.T) {
-	t.Setenv("ARTEX_CLAUDE_EXIT_TEST", "print-config-dir")
+	t.Setenv("CC_TEST_EXIT_CASE", "print-config-dir")
 	t.Setenv("CLAUDE_CONFIG_DIR", "/ambient")
 	args := []string{"-test.run=^TestClaudeCodeExitHelper$"}
 	out, err := claudeCodeCommand(os.Args[0], "/acct/3")(t.Context(), args, "")
@@ -456,7 +542,7 @@ func TestClaudeCodeConfigDirReachesEveryRun(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeSystemPromptForbidsNativeToolCalls(t *testing.T) {
+func TestClaudeCodeSystemPromptDescribesRealToolCalling(t *testing.T) {
 	path, err := writeClaudeCodeSystemPrompt([]string{"worker prompt"})
 	if err != nil {
 		t.Fatal(err)
@@ -467,7 +553,7 @@ func TestClaudeCodeSystemPromptForbidsNativeToolCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(b)
-	for _, want := range []string{"NO native tools", `kind "tool"`, "worker prompt"} {
+	for _, want := range []string{"call one normally", "ARTEX executes the call", "worker prompt"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("system prompt lacks %q", want)
 		}

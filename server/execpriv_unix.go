@@ -701,6 +701,9 @@ func RunExecShimIfRequested(argv []string) {
 	if len(argv) >= 2 && argv[1] == isolationProbeArg {
 		runIsolationProbeMain()
 	}
+	if len(argv) >= 2 && argv[1] == mcpBridgeServeArg {
+		agent.RunMCPBridgeServeMain()
+	}
 }
 
 func runBashShim(argv []string) {

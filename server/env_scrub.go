@@ -25,6 +25,13 @@ var secretEnv = []string{
 	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
 	"AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
 	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+	// ARTEX_RUNNER_TOKEN is the bearer token for artex-runner, the only service
+	// that mounts /var/run/docker.sock and can create/destroy sandbox worker
+	// containers (see sandbox.PanelConfigFromEnv, read before this scrub runs).
+	// Missing from this list, it silently lived in os.Environ() for the
+	// process's whole life and was copied into every agent child process,
+	// including the claude-code CLI subprocess (agent/claude_code.go).
+	"ARTEX_RUNNER_TOKEN",
 }
 
 // ScrubSecretEnv removes secretEnv from the process environment once startup has

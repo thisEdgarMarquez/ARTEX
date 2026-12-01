@@ -31,6 +31,13 @@ const (
 // artex __artex-exec-drop <uid> <gid> -- <command> <args...>.
 const execDropArg = "__artex-exec-drop"
 
+// mcpBridgeServeArg is the argv marker that turns this binary into the
+// claude-code provider's embedded MCP bridge server (agent.RunMCPBridgeServeMain):
+// artex __artex-mcp-bridge-serve. It runs with whatever identity spawned it
+// (the same claude-code CLI process it serves), never re-execs anything, and
+// always ends the process rather than returning to the normal startup path.
+const mcpBridgeServeArg = "__artex-mcp-bridge-serve"
+
 // ExecPrivilege is the identity agent processes run under. The zero value is
 // disabled: children keep the server's identity, which is the state before this
 // change and is logged as such.

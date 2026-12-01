@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+
+	"github.com/Autumn-27/artex/agent"
 )
 
 // Without unix credentials the privilege drop cannot be applied. ResolveExecPrivilege
@@ -46,5 +48,12 @@ func InstallBashShim(p ExecPrivilege) error {
 	return nil
 }
 
-// RunExecShimIfRequested does nothing: no shim is ever installed on this platform.
-func RunExecShimIfRequested(argv []string) {}
+// RunExecShimIfRequested does nothing but check for the MCP bridge marker: no
+// privilege-drop shim is ever installed on this platform, but the claude-code
+// provider's embedded MCP bridge server has no unix-specific dependency of
+// its own on the caller side (see agent.RunMCPBridgeServeMain).
+func RunExecShimIfRequested(argv []string) {
+	if len(argv) >= 2 && argv[1] == mcpBridgeServeArg {
+		agent.RunMCPBridgeServeMain()
+	}
+}

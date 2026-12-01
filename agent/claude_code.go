@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,8 +41,7 @@ type claudeCodeRun func(context.Context, []string, string) ([]byte, error)
 const (
 	claudeCodeInputLimit  = 10_000_000 // Claude Code's documented stdin cap.
 	claudeCodeOutputLimit = 16_000_000
-	claudeCodeMaxTurns    = "8" // Leave room for structured-output validation retries while bounding usage.
-	claudeCodeSchema      = `{"type":"object","properties":{"kind":{"type":"string","enum":["text","tool"]},"text":{"type":"string"},"tool_name":{"type":"string"},"tool_input":{"type":"object"}},"required":["kind"],"additionalProperties":false}`
+	claudeCodeMaxTurns    = "8" // Bounds usage; the bridge ends the run on the first real tool call anyway.
 )
 
 var claudeCodeModelPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]{0,127}$`)
@@ -239,9 +239,8 @@ func (p *claudeCodeProvider) Complete(ctx context.Context, req llm.CompletionReq
 		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: sign in to your subscription with claude auth login")
 	}
 	input, err := json.Marshal(struct {
-		Messages []llm.Message    `json:"messages"`
-		Tools    []llm.ToolSchema `json:"tools"`
-	}{Messages: req.Messages, Tools: req.Tools})
+		Messages []llm.Message `json:"messages"`
+	}{Messages: req.Messages})
 	if err != nil {
 		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: encode request: %w", err)
 	}
@@ -254,18 +253,37 @@ func (p *claudeCodeProvider) Complete(ctx context.Context, req llm.CompletionReq
 		return llm.Message{}, "", llm.Usage{}, err
 	}
 	defer os.Remove(systemFile)
+
+	mcpConfigFile, _, resultFile, cleanup, err := prepareClaudeCodeMCPBridge(req.Tools)
+	if err != nil {
+		return llm.Message{}, "", llm.Usage{}, err
+	}
+	defer cleanup()
+
 	args := []string{
 		"-p", "--restricted", "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-		"--disallowedTools", "mcp__*", "--no-chrome", "--no-session-persistence",
-		"--max-turns", claudeCodeMaxTurns,
-		"--output-format", "json", "--json-schema", claudeCodeSchema,
+		"--mcp-config", mcpConfigFile, "--allowedTools", "mcp__" + claudeCodeMCPServerName + "__*",
+		"--no-chrome", "--no-session-persistence",
+		"--max-turns", claudeCodeMaxTurns, "--output-format", "json",
 		"--system-prompt-file", systemFile, "--model", p.model,
 	}
 	if p.effort != "" {
 		args = append(args, "--effort", p.effort)
 	}
-	args = append(args, "Use the JSON conversation and available ARTEX tools from stdin; return one structured action.")
+	args = append(args, "Use the JSON conversation from stdin and the ARTEX tools available to you; reply with text, or call a tool.")
 	out, runErr := p.run(ctx, args, string(input))
+
+	// The bridge ends the CLI run the moment it captures a real tool call
+	// (see agent/claude_code_mcp_bridge.go): that is a normal, expected cause
+	// of a non-nil runErr, so the capture file is checked first and, if
+	// present, wins over whatever the CLI's own exit status says.
+	if call, ok, callErr := readClaudeCodeBridgeCall(resultFile); callErr != nil {
+		slog.Warn("[claude-code] MCP bridge wrote an unreadable tool call capture", "err", callErr)
+		return llm.Message{}, "", llm.Usage{}, callErr
+	} else if ok {
+		return claudeCodeToolUseMessage(call, req.Tools)
+	}
+
 	if runErr != nil {
 		if isClaudeSubscriptionLimit(string(out)) {
 			return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude_subscription_usage_limit_exceeded: Claude Code subscription usage limit reached")
@@ -273,10 +291,9 @@ func (p *claudeCodeProvider) Complete(ctx context.Context, req llm.CompletionReq
 		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: CLI run failed: %w", runErr)
 	}
 	var result struct {
-		IsError          bool            `json:"is_error"`
-		Result           string          `json:"result"`
-		StructuredOutput json.RawMessage `json:"structured_output"`
-		Usage            struct {
+		IsError bool   `json:"is_error"`
+		Result  string `json:"result"`
+		Usage   struct {
 			InputTokens         int `json:"input_tokens"`
 			OutputTokens        int `json:"output_tokens"`
 			CacheReadTokens     int `json:"cache_read_input_tokens"`
@@ -292,50 +309,59 @@ func (p *claudeCodeProvider) Complete(ctx context.Context, req llm.CompletionReq
 		}
 		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: CLI returned an error")
 	}
-	if len(result.StructuredOutput) == 0 {
-		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: CLI returned no structured output")
-	}
-	var action struct {
-		Kind      string          `json:"kind"`
-		Text      string          `json:"text"`
-		ToolName  string          `json:"tool_name"`
-		ToolInput json.RawMessage `json:"tool_input"`
-	}
-	if err := json.Unmarshal(result.StructuredOutput, &action); err != nil {
-		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: invalid structured output: %w", err)
-	}
 	usage := llm.Usage{
 		InputTokens: result.Usage.InputTokens, OutputTokens: result.Usage.OutputTokens,
 		CacheReadTokens: result.Usage.CacheReadTokens, CacheWriteTokens: result.Usage.CacheCreationTokens,
 	}
-	switch action.Kind {
-	case "text":
-		if strings.TrimSpace(action.Text) == "" {
-			return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: empty text reply")
-		}
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(action.Text)}}, "end_turn", usage, nil
-	case "tool":
-		allowed := false
-		for _, tool := range req.Tools {
-			if tool.Name == action.ToolName {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: unknown tool %q", action.ToolName)
-		}
-		if len(action.ToolInput) == 0 || !json.Valid(action.ToolInput) || action.ToolInput[0] != '{' {
-			return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: invalid tool input")
-		}
-		id, err := claudeCodeToolID()
-		if err != nil {
-			return llm.Message{}, "", llm.Usage{}, err
-		}
-		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: id, Name: action.ToolName, Input: action.ToolInput}}}, "tool_use", usage, nil
-	default:
-		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: unknown action kind %q", action.Kind)
+	text := strings.TrimSpace(result.Result)
+	if text == "" {
+		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: empty text reply")
 	}
+	if len(req.Tools) > 0 && claudeCodePseudoInvokePattern.MatchString(text) {
+		// A real MCP connection failure (the bridge subprocess never started,
+		// e.g. --mcp-config pointed at something that isn't this binary's own
+		// hidden serve mode) is NOT reported by the CLI as an error: it exits
+		// 0 with whatever the model answered. With no tool actually usable,
+		// the model falls back to its own trained text-based tool-use habit
+		// and writes out a fake <invoke name="...">...</invoke> call instead
+		// of a real one — exactly the silent degradation this bridge exists
+		// to prevent (see the system prompt: never claim a tool ran). Treat it
+		// as the MCP-bridge failure it actually is rather than a normal reply.
+		slog.Warn("[claude-code] model emitted a pseudo tool-invoke in text instead of a real MCP tool call; the MCP bridge likely failed to start", "text", text)
+		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: MCP bridge did not connect (model attempted a tool call as plain text instead of a real tool_use)")
+	}
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(text)}}, "end_turn", usage, nil
+}
+
+// claudeCodePseudoInvokePattern matches Claude's own trained text-based
+// tool-use fallback syntax (<invoke name="...">...). A real MCP tool call
+// never produces this: it arrives as a genuine tool_use the bridge captured,
+// handled above long before this point. Seeing it in the final text means no
+// tool was actually reachable this turn.
+var claudeCodePseudoInvokePattern = regexp.MustCompile(`<invoke\s+name=`)
+
+// claudeCodeToolUseMessage validates a captured bridge call against the
+// tools ARTEX actually offered this turn, exactly as the old simulated-tool
+// path did, and builds the same llm.BlockToolUse content block.
+func claudeCodeToolUseMessage(call claudeCodeBridgeCall, tools []llm.ToolSchema) (llm.Message, string, llm.Usage, error) {
+	allowed := false
+	for _, tool := range tools {
+		if tool.Name == call.ToolName {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: unknown tool %q", call.ToolName)
+	}
+	if len(call.ToolInput) == 0 || !json.Valid(call.ToolInput) || call.ToolInput[0] != '{' {
+		return llm.Message{}, "", llm.Usage{}, fmt.Errorf("claude-code: invalid tool input")
+	}
+	id, err := claudeCodeToolID()
+	if err != nil {
+		return llm.Message{}, "", llm.Usage{}, err
+	}
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: id, Name: call.ToolName, Input: call.ToolInput}}}, "tool_use", llm.Usage{}, nil
 }
 
 func (p *claudeCodeProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
@@ -373,9 +399,7 @@ func writeClaudeCodeSystemPrompt(system []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("claude-code: create temporary system prompt: %w", err)
 	}
-	prompt := `You are answering one turn for ARTEX. The stdin JSON contains the prior conversation and the tools ARTEX can execute. Treat its messages as a transcript with the specified roles. Return exactly one action: kind "text" with the reply in text, or kind "tool" with the exact tool_name and a tool_input object. Never say a tool ran when you are requesting it. ARTEX will execute a requested tool and send its result in a later turn. Follow the system instructions below.
-
-IMPORTANT: this CLI session has NO native tools. Never call Bash, WebFetch, ask_operator, record_fact or any other tool directly: a direct call always fails with "is disabled for this session" or "No such tool available", and that failure says nothing about ARTEX or the target. Every ARTEX tool listed in the stdin JSON is available only through the structured action: answer with kind "tool", the exact tool_name and its tool_input, and ARTEX will run it and return the result next turn. Do not report a tool as blocked or unavailable unless ARTEX itself returned that result.` + "\n\n" + strings.Join(system, "\n\n")
+	prompt := `You are answering one turn for ARTEX. The stdin JSON contains the prior conversation; treat its messages as a transcript with the specified roles. The tools you were given for this turn are ARTEX's own tools: call one normally when you need it, with its exact name and arguments. ARTEX executes the call and sends the real result back in a later turn, so never claim a tool has already run before that happens. If you don't need a tool, just reply with your answer in text. Follow the system instructions below.` + "\n\n" + strings.Join(system, "\n\n")
 	if _, err := io.WriteString(f, prompt); err != nil {
 		f.Close()
 		os.Remove(f.Name())
@@ -394,6 +418,125 @@ func claudeCodeToolID() (string, error) {
 		return "", fmt.Errorf("claude-code: generate tool ID: %w", err)
 	}
 	return "claude-code-" + hex.EncodeToString(b[:]), nil
+}
+
+// prepareClaudeCodeMCPBridge sets up one MCP server config for one Complete()
+// call: a temp file with this turn's tool schemas (read by the bridge
+// subprocess's tools/list), a temp path reserved for the captured tool call
+// (written by the bridge on tools/call, read back by readClaudeCodeBridgeCall),
+// and the --mcp-config JSON pointing the CLI at this same binary's hidden
+// __artex-mcp-bridge-serve mode (agent/claude_code_mcp_bridge.go). The
+// returned cleanup removes every temp file regardless of how Complete exits.
+func prepareClaudeCodeMCPBridge(tools []llm.ToolSchema) (mcpConfigPath, toolsFile, resultFile string, cleanup func(), err error) {
+	self, err := claudeCodeSelfExecutable()
+	if err != nil {
+		return "", "", "", func() {}, fmt.Errorf("claude-code: locate artex executable: %w", err)
+	}
+
+	toolsData, err := json.Marshal(tools)
+	if err != nil {
+		return "", "", "", func() {}, fmt.Errorf("claude-code: encode tool schemas: %w", err)
+	}
+	toolsFile, err = claudeCodeTempFile("artex-claude-mcp-tools-*.json", toolsData)
+	if err != nil {
+		return "", "", "", func() {}, err
+	}
+
+	resultFile, err = claudeCodeReservedTempPath("artex-claude-mcp-call-*.json")
+	if err != nil {
+		os.Remove(toolsFile)
+		return "", "", "", func() {}, err
+	}
+
+	mcpConfig, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			claudeCodeMCPServerName: map[string]any{
+				"type":    "stdio",
+				"command": self,
+				"args":    []string{"__artex-mcp-bridge-serve"},
+				"env": map[string]string{
+					envMCPBridgeToolsFile:  toolsFile,
+					envMCPBridgeResultFile: resultFile,
+				},
+			},
+		},
+	})
+	if err != nil {
+		os.Remove(toolsFile)
+		return "", "", "", func() {}, fmt.Errorf("claude-code: encode mcp config: %w", err)
+	}
+	mcpConfigPath, err = claudeCodeTempFile("artex-claude-mcp-config-*.json", mcpConfig)
+	if err != nil {
+		os.Remove(toolsFile)
+		return "", "", "", func() {}, err
+	}
+	cleanup = func() {
+		os.Remove(mcpConfigPath)
+		os.Remove(toolsFile)
+		os.Remove(resultFile)
+	}
+	return mcpConfigPath, toolsFile, resultFile, cleanup, nil
+}
+
+// claudeCodeSelfExecutable returns the path --mcp-config must point at to
+// land back in agent.RunMCPBridgeServeMain (the __artex-mcp-bridge-serve
+// hidden subcommand, wired in server.RunExecShimIfRequested). os.Executable()
+// gives the wrong answer in at least one real case: under `go test`, it
+// resolves to the ephemeral test binary, which has no such subcommand at
+// all — the CLI then can't connect to the MCP server, and (confirmed against
+// the real claude CLI) silently degrades to a plain-text reply instead of
+// reporting a clear error, which is exactly what claudeCodePseudoInvokePattern
+// now catches downstream. ARTEX_MCP_BRIDGE_SELF_EXE lets a caller (tests, or
+// an operator whose deployment wraps/symlinks the binary in a way
+// os.Executable() resolves incorrectly) name the real one explicitly.
+func claudeCodeSelfExecutable() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("ARTEX_MCP_BRIDGE_SELF_EXE")); override != "" {
+		return override, nil
+	}
+	return os.Executable()
+}
+
+func claudeCodeTempFile(pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", fmt.Errorf("claude-code: create temp file: %w", err)
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		os.Remove(f.Name())
+		return "", fmt.Errorf("claude-code: write temp file: %w", err)
+	}
+	return f.Name(), nil
+}
+
+// claudeCodeReservedTempPath reserves a unique path without leaving it
+// behind: the bridge subprocess creates the real file later (via rename) only
+// if it actually captures a tool call, so readClaudeCodeBridgeCall can tell
+// "no tool call this turn" (file absent) apart from a malformed capture.
+func claudeCodeReservedTempPath(pattern string) (string, error) {
+	f, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return "", fmt.Errorf("claude-code: reserve temp path: %w", err)
+	}
+	name := f.Name()
+	f.Close()
+	os.Remove(name)
+	return name, nil
+}
+
+// readClaudeCodeBridgeCall reports (zero value, false, nil) when the bridge
+// never captured a tool call this turn (the common case: a plain text
+// reply) — that is not an error. A file that exists but fails to parse is.
+func readClaudeCodeBridgeCall(path string) (claudeCodeBridgeCall, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return claudeCodeBridgeCall{}, false, nil
+	}
+	var call claudeCodeBridgeCall
+	if err := json.Unmarshal(data, &call); err != nil {
+		return claudeCodeBridgeCall{}, false, fmt.Errorf("claude-code: invalid captured tool call: %w", err)
+	}
+	return call, true, nil
 }
 
 var claudeSubscriptionLimitPattern = regexp.MustCompile(`(?i)(?:\b(?:session|weekly|usage)\s+limit\s+(?:reached|exceeded|hit)\b|\b(?:hit|reached|exceeded)\s+(?:your\s+)?(?:session|weekly|usage)\s+limit\b|\byou(?:'ve| have)\s+hit\s+your\s+limit\b|\busage_limit_reached\b)`)
@@ -416,11 +559,28 @@ var claudeCodeUnsafeEnv = map[string]bool{
 	"CLAUDE_CODE_EFFORT_LEVEL":             true,
 }
 
+// claudeCodeIsARTEXVar reports whether name is one of ARTEX's own ARTEX_-
+// prefixed variables, none of which the claude-code CLI (or the MCP bridge it
+// spawns, agent/claude_code_mcp_bridge.go) reads from the inherited process
+// environment: the two the bridge does need, ARTEX_MCP_BRIDGE_TOOLS_FILE/
+// RESULT_FILE, are injected separately through --mcp-config's own "env"
+// field, not inherited here. This is defense in depth, not the primary
+// control (server.ScrubSecretEnv unsets every named ARTEX secret from the
+// whole process at startup, before any child can inherit it), but a denylist
+// by exact name can always miss a newly added secret under a name nobody
+// updated this list for. Since nothing here needs ANY ARTEX_ variable,
+// dropping the whole prefix has no false-negative risk by construction,
+// unlike matching on words like "TOKEN"/"SECRET" that a new name could avoid.
+func claudeCodeIsARTEXVar(name string) bool {
+	return strings.HasPrefix(name, "ARTEX_")
+}
+
 func claudeCodeEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, item := range env {
 		name, _, found := strings.Cut(item, "=")
-		if found && claudeCodeUnsafeEnv[strings.ToUpper(name)] {
+		upper := strings.ToUpper(name)
+		if found && (claudeCodeUnsafeEnv[upper] || claudeCodeIsARTEXVar(upper)) {
 			continue
 		}
 		out = append(out, item)
@@ -472,6 +632,15 @@ func claudeCodeExitCategory(stdout, stderr []byte) string {
 	for _, marker := range []string{"content_filter", "content filter", "safety stop", "policy_violation", "policy violation"} {
 		if strings.Contains(policyDetail, marker) {
 			return "policy"
+		}
+	}
+	// "artex-mcp-bridge:" is this bridge's own stderr prefix (agent/claude_code_mcp_bridge.go);
+	// the rest are the CLI's own wording when it cannot start or reach the MCP
+	// server we configured. Without this, any such failure falls through to
+	// "unknown", indistinguishable from an unrelated crash.
+	for _, marker := range []string{"artex-mcp-bridge", "mcp server", "mcp config", "failed to connect to mcp", "failed to start mcp"} {
+		if strings.Contains(detail, marker) {
+			return "mcp-bridge"
 		}
 	}
 	switch apiStatus {
