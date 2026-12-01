@@ -8,6 +8,7 @@ import (
 	"net"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -233,4 +234,22 @@ func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessa
 		}
 	}
 	return t.CoreTool.Call(ctx, input, tc)
+}
+
+var taskRelPathRe = regexp.MustCompile(`/tasks/[^/]+(/.*)?$`)
+
+// sandboxShellNote explains, for the sandbox-required mode only, that shell
+// commands run in a worker container where the task directory is /workspace.
+// The prompt names the panel's absolute run directory, which does not exist
+// there (the root filesystem is read-only), so models that mkdir or cd to it
+// fail. File tools still use the panel path.
+func sandboxShellNote(dir string) string {
+	if !SandboxRequired() {
+		return ""
+	}
+	inContainer := "/workspace"
+	if m := taskRelPathRe.FindStringSubmatch(filepath.ToSlash(dir)); m != nil {
+		inContainer = path.Clean("/workspace" + m[1])
+	}
+	return " **Sandbox**: Bash/shell commands run in an isolated container where this task's directory is mounted at /workspace; your shell already starts in " + inContainer + ". In shell commands use relative paths or /workspace/..., never the absolute path above (it does not exist there and the container filesystem is read-only outside /workspace and /tmp); do not mkdir it. File tools (Read/Write/Edit) keep using the absolute path above."
 }
