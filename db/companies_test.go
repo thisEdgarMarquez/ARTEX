@@ -431,6 +431,91 @@ func TestRecomputeAttribution(t *testing.T) {
 	}
 }
 
+// TestSubdomainScopeAttributesAssetsUnderIt pins a real-world bug: a
+// company_scope domain rule declared at a deeper level than eTLD+1 (e.g.
+// "api.emms.bbpos.com", not "bbpos.com") must still attribute the subdomains,
+// services and endpoints under it — both at insert time (resolveCompanyWithICP)
+// and via the RecomputeAttribution backfill. Before the fix, every asset's
+// root_domain reduces to the eTLD+1 ("bbpos.com"), which never equals a rule
+// declared one level deeper, so company_id stayed NULL forever regardless of
+// insertion order, silently hiding the asset's findings from the per-company
+// Findings view (which requires an anchored asset's own company_id to match).
+func TestSubdomainScopeAttributesAssetsUnderIt(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+	cs := d.Companies()
+	as := d.Assets()
+
+	id, _, err := cs.UpsertCompany("SubdomainScopeCorp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanupCompany(d, id)
+	defer d.Exec(`DELETE FROM assets WHERE root_domain = 'bbpos-sub-test.invalid'`)
+
+	// Scope declared at the subdomain level, exactly like add_company_scope with
+	// "api.emms.bbpos.com" (never the apex "bbpos.com").
+	if _, _, invalid, errs := cs.AddScope(id, []string{"api.bbpos-sub-test.invalid"}, "test", true); invalid != 0 || len(errs) != 0 {
+		t.Fatalf("AddScope: invalid=%d errs=%v", invalid, errs)
+	}
+
+	// insert_assets' real path: a subdomain, then an endpoint under it, exactly
+	// the order the user hit in production (scope declared first).
+	subID, err := as.UpsertSubdomain(UpsertSubdomainReq{Domain: "api.bbpos-sub-test.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE id = $1`, subID)
+	epID, err := as.UpsertEndpoint(UpsertEndpointReq{URL: "https://api.bbpos-sub-test.invalid/v1/users", Method: "GET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE id = $1`, epID)
+
+	var subCompany, epCompany *int64
+	d.QueryRow(`SELECT company_id FROM assets WHERE id = $1`, subID).Scan(&subCompany)
+	d.QueryRow(`SELECT company_id FROM assets WHERE id = $1`, epID).Scan(&epCompany)
+	if subCompany == nil || *subCompany != id {
+		t.Errorf("insert-time attribution: subdomain company = %v, want %d", subCompany, id)
+	}
+	if epCompany == nil || *epCompany != id {
+		t.Errorf("insert-time attribution: endpoint company = %v, want %d", epCompany, id)
+	}
+
+	// A deeper, unrelated host must still miss: the match is suffix-bound, not
+	// a substring match on the rule.
+	otherID, err := as.UpsertSubdomain(UpsertSubdomainReq{Domain: "notapi.bbpos-sub-test.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DELETE FROM assets WHERE id = $1`, otherID)
+	var otherCompany *int64
+	d.QueryRow(`SELECT company_id FROM assets WHERE id = $1`, otherID).Scan(&otherCompany)
+	if otherCompany != nil {
+		t.Errorf("unrelated host must not match a subdomain-level rule by substring: got company %v", otherCompany)
+	}
+
+	// RecomputeAttribution (the manual backfill) must reach the same assets
+	// starting from NULL, exercising the same fix in recomputeAttributionTx.
+	if _, err := d.Exec(`UPDATE assets SET company_id = NULL WHERE id IN ($1, $2)`, subID, epID); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.RecomputeAttribution(); err != nil {
+		t.Fatal(err)
+	}
+	d.QueryRow(`SELECT company_id FROM assets WHERE id = $1`, subID).Scan(&subCompany)
+	d.QueryRow(`SELECT company_id FROM assets WHERE id = $1`, epID).Scan(&epCompany)
+	if subCompany == nil || *subCompany != id {
+		t.Errorf("RecomputeAttribution: subdomain company = %v, want %d", subCompany, id)
+	}
+	if epCompany == nil || *epCompany != id {
+		t.Errorf("RecomputeAttribution: endpoint company = %v, want %d", epCompany, id)
+	}
+}
+
 func TestListCompanies(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

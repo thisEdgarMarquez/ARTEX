@@ -527,12 +527,21 @@ WHERE company_source = 'scope'`); err != nil {
 		return "", err
 	}
 
-	// Domain-based attribution (root_domain exact match).
+	// Domain-based attribution. A scope rule matches as the asset's apex
+	// (root_domain exact match, covers every subdomain/service/endpoint under
+	// it) or, when the rule was declared at a deeper level than eTLD+1 (e.g.
+	// "api.emms.bbpos.com"), as the asset's own domain being equal to or a
+	// subdomain of the rule. Without the second branch a company scoped to a
+	// subdomain could never claim any asset: every asset's root_domain reduces
+	// to the eTLD+1, which never equals a deeper rule.
 	if _, err := tx.Exec(`
 WITH matched AS (
     SELECT DISTINCT ON (a.id) a.id AS asset_id, cs.company_id
     FROM assets a
-    JOIN company_scope cs ON cs.kind = 'domain' AND a.root_domain = cs.domain
+    JOIN company_scope cs ON cs.kind = 'domain' AND (
+         a.root_domain = cs.domain
+      OR (a.domain IS NOT NULL AND (a.domain = cs.domain OR right(a.domain, length(cs.domain)+1) = '.' || cs.domain))
+    )
     WHERE a.company_id IS NULL
       AND a.type IN ('root_domain','subdomain','service','endpoint')
       AND a.root_domain IS NOT NULL
@@ -731,28 +740,44 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 // ResolveCompany returns the company_id for a given root_domain and/or ip, or nil
 // if no scope rule matches. Mirrors the attribution logic used at asset insert time.
 func (s *CompanyStore) ResolveCompany(rootDomain, ipStr string) (*int64, error) {
-	return s.ResolveCompanyWithICP(rootDomain, ipStr, "")
+	return s.ResolveCompanyWithICP(rootDomain, rootDomain, ipStr, "")
 }
 
 // ResolveCompanyWithICP mirrors RecomputeAttribution for insert-time ownership.
-// ICP is consulted only after domain and IP/CIDR fail to match.
-func (s *CompanyStore) ResolveCompanyWithICP(rootDomain, ipStr, icp string) (*int64, error) {
-	return resolveCompanyWithICP(s.db, rootDomain, ipStr, icp)
+// exactDomain is the asset's own host (e.g. "api.emms.bbpos.com"); rootDomain is
+// its eTLD+1 ("bbpos.com") and may equal exactDomain. A company_scope domain rule
+// can be declared at either level (see ParseScopeLine), so both are matched:
+// rootDomain against an apex rule, exactDomain (equal or a subdomain of the rule)
+// against a rule declared at a deeper level. Passing the same value for both is
+// fine when there is no narrower host to offer. ICP is consulted only after
+// domain and IP/CIDR fail to match.
+func (s *CompanyStore) ResolveCompanyWithICP(rootDomain, exactDomain, ipStr, icp string) (*int64, error) {
+	return resolveCompanyWithICP(s.db, rootDomain, exactDomain, ipStr, icp)
 }
 
 type companyScopeQueryer interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-func resolveCompanyWithICP(q companyScopeQueryer, rootDomain, ipStr, icp string) (*int64, error) {
-	if rootDomain != "" {
+func resolveCompanyWithICP(q companyScopeQueryer, rootDomain, exactDomain, ipStr, icp string) (*int64, error) {
+	if rootDomain != "" || exactDomain != "" {
 		var cid int64
+		// A domain rule matches either as the asset's apex (covers every
+		// subdomain/service/endpoint under it) or, when declared at a deeper
+		// level than eTLD+1, as the asset's exact host or an ancestor of it
+		// (equal, or exactDomain ends in "."+rule). Without the second branch a
+		// company scoped to a subdomain (e.g. "api.emms.bbpos.com") could never
+		// claim any asset: every asset's root_domain reduces to the eTLD+1
+		// ("bbpos.com"), which never equals that rule.
 		err := q.QueryRow(`
 SELECT company_id FROM company_scope
 WHERE kind = 'domain'
-  AND domain = $1
+  AND (
+    ($1 <> '' AND domain = $1)
+    OR ($2 <> '' AND (domain = $2 OR right($2, length(domain)+1) = '.' || domain))
+  )
 ORDER BY length(domain) DESC, company_id
-LIMIT 1`, rootDomain).Scan(&cid)
+LIMIT 1`, rootDomain, exactDomain).Scan(&cid)
 		if err == nil {
 			return &cid, nil
 		}

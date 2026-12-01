@@ -139,7 +139,7 @@ func TestResolveAndRecomputeUseStableCompanyIDTieBreak(t *testing.T) {
 	assertResolved("domain", got, err)
 	got, err = companies.ResolveCompany("", ip)
 	assertResolved("network", got, err)
-	got, err = companies.ResolveCompanyWithICP("", "", icp)
+	got, err = companies.ResolveCompanyWithICP("", "", "", icp)
 	assertResolved("icp", got, err)
 
 	rootID, err := assets.UpsertRootDomain(UpsertRootDomainReq{Domain: domain})
