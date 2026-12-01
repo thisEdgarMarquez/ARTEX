@@ -2,7 +2,7 @@
 # Verify the VPS state directory is mounted where ARTEX expects it.
 # Usage, from the repo dir:  F="$F" scripts/vps-check.sh
 # Prints no secrets. Writes and removes one marker file under data/tasks.
-F="${F:--f docker-compose.yml}"
+F="${F:-}"
 DC="docker compose $F"
 STATE="${ARTEX_STATE_DIR:-/srv/artex}"
 ok()   { echo "  OK   $*"; }

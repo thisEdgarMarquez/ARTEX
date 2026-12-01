@@ -3,7 +3,7 @@
 # Usage, from the repo dir:  F="$F" scripts/claude-diag.sh
 # (F holds your compose flags, e.g. "-f docker-compose.yml -f docker-compose.vps.yml ...";
 #  without it only docker-compose.yml is used.)
-F="${F:--f docker-compose.yml}"
+F="${F:-}"
 DC="docker compose $F"
 echo "=== profiles (id, name, format, model, account)"
 $DC exec -T postgres psql -U "${POSTGRES_USER:-artex}" -d "${POSTGRES_DB:-artex}" \
