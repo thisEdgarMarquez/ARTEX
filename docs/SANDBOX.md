@@ -68,6 +68,20 @@ warning banner and records `sandbox=off` in every task event log):
 ARTEX_SANDBOX=off
 ```
 
+### Tool availability in required mode
+
+Task commands use the tools installed in the worker image. The stock worker
+includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
+worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
+[the worker Dockerfile](../Dockerfile.worker). The task egress policy also
+applies to any runtime dependency downloads initiated inside the worker.
+
+Finding retests run in a conversation without a task sandbox context. In
+required mode, Bash reports a missing task sandbox context and WebFetch can
+reject the request for lack of a task egress policy. When these restrictions
+prevent verification, a retest may return **Cannot confirm**. Check the retest
+transcript for the reason before interpreting the result.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors
@@ -107,7 +121,7 @@ ARTEX_SANDBOX_DOCKER_TEST=1 go test ./sandbox -run TestDockerTimeoutRemovesDetac
 | `POST /api/tasks/{id}/retarget` (`db.RetargetTask`) | `true` | Operator retarget to a newly provisioned target host |
 | `add_task_scope` (`AddAgentScope`) | `false` | Agent coverage-only (even if `source="manual"` is passed) |
 | `insert_assets` (`AddAutoScope`) | `false` | Auto-discovered coverage-only |
-| `spawn_task` (`CompanyScopeByAgent: true`) | `false` | Agent-spawned subtask company links require operator approval before granting sandbox egress |
+| `spawn_task` (`CompanyScopeByAgent: true`) | `false`; `true` only for a company whose whole inventory the operator approved **and** the calling task is itself operator-approved for | Standing consent inherits only through the caller's trust boundary (#841); a spawn with no task caller (chat session, direct API) stays coverage-only pending operator confirmation (#830) |
 | Archive restore (`restoreTaskScopes`) | preserved (`false` if absent) | Post-0023 archives preserve `approved_by_operator`; legacy pre-0023 archives default to `false` (fail-closed — operators must re-approve scope rows before sandbox egress is granted) |
 
 ### Target-Gate Approval vs. Worker Egress (MVP Behavior)

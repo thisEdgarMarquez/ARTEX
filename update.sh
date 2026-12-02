@@ -148,7 +148,7 @@ update_docker(){
   "${COMPOSE_CMD[@]}" build artex artex-runner
   "${COMPOSE_CMD[@]}" --profile build-only build artex-worker artex-egress-proxy
   info "Recreating artex and artex-runner (schema migrates automatically on restart)…"
-  "${COMPOSE_CMD[@]}" up -d artex
+  "${COMPOSE_CMD[@]}" up -d artex artex-runner
   local cli_version
   if cli_version=$("${COMPOSE_CMD[@]}" exec -T artex claude --version 2>/dev/null); then
     info "Opt-in Claude Code CLI: $cli_version"

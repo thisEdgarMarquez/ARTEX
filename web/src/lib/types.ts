@@ -1977,3 +1977,9 @@ export interface SubscriptionAccount {
   logged_in: boolean;
   login_command: string;
 }
+
+// Compact task/session badge data; full approval details are loaded on demand.
+export interface InterceptPendingSummary {
+  total: number;
+  agents: { agent_name: string; count: number }[];
+}

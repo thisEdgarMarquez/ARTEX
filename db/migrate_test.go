@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"io/fs"
+	"maps"
 	"net/url"
 	"strconv"
 	"strings"
@@ -45,8 +46,8 @@ func TestEmbeddedMigrationVersionsThroughSubscriptionAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 28 {
-		t.Fatalf("got %d embedded migrations, want 28", len(migrations))
+	if len(migrations) < 28 {
+		t.Fatalf("got %d embedded migrations, want at least 28", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.version != i+1 {
@@ -122,9 +123,7 @@ func withEmbedded(t *testing.T, extra fstest.MapFS) fstest.MapFS {
 		}
 		out[name] = &fstest.MapFile{Data: content}
 	}
-	for name, f := range extra {
-		out[name] = f
-	}
+	maps.Copy(out, extra)
 	return out
 }
 
