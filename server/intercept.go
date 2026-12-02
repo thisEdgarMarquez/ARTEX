@@ -365,9 +365,9 @@ func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
 		return filter, fmt.Errorf("status must be pending, allowed, denied or timeout")
 	}
 	switch filter.DecisionSource {
-	case "", "model", "rule", "target", "unknown":
+	case "", "model", "rule", "target", "scope_auto", "unknown":
 	default:
-		return filter, fmt.Errorf("decision_source must be model, rule, target or unknown")
+		return filter, fmt.Errorf("decision_source must be model, rule, target, scope_auto or unknown")
 	}
 	switch filter.DecidedBy {
 	case "", "human", "rule", "model", "system":
@@ -717,6 +717,32 @@ func (s *Server) interceptSetToolConfig(w http.ResponseWriter, r *http.Request) 
 		req.EnabledTools = []string{}
 	}
 	if err := s.m.interceptor.SetEnabledTools(req.EnabledTools); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// --- Target-gate scope auto-approval (opt-in) ---
+
+// interceptGetTargetScopeAutoApprove returns whether the target gate
+// auto-pins targets covered by operator-approved task_scope.
+func (s *Server) interceptGetTargetScopeAutoApprove(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"enabled": s.m.interceptor.TargetScopeAutoApproveEnabled()})
+}
+
+// interceptSetTargetScopeAutoApprove persists the opt-in. It never affects
+// scope the agent declared itself (always approved_by_operator=false): only
+// task_scope rows an operator explicitly approved are ever auto-pinned.
+func (s *Server) interceptSetTargetScopeAutoApprove(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decode(w, r, &req); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	if err := s.m.interceptor.SetTargetScopeAutoApproveEnabled(req.Enabled); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}

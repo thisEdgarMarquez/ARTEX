@@ -333,6 +333,56 @@ func (s *AssetStore) isScopeExpansion(taskID int64, candidate TaskScope) (bool, 
 	return true, nil
 }
 
+// TaskScopeCoversApproved reports whether host (a domain) or any of ips is
+// covered by a task_scope row of this task with approved_by_operator=true: a
+// root_domain/subdomain rule matching host by equality or suffix, or an
+// ip/cidr rule containing one of ips. Unlike isScopeExpansion/
+// declaredScopeFilter (which only require source<>'auto'), this filters
+// specifically on operator approval — it exists for the target gate's
+// scope-based auto-approval (intercept/target_gate.go), which must never
+// treat agent-declared scope (always approved_by_operator=false) as
+// sufficient to open network egress on its own.
+func (s *AssetStore) TaskScopeCoversApproved(taskID int64, host string, ips []string) (bool, error) {
+	host = strings.TrimSpace(strings.ToLower(stripHostPort(host)))
+	if host != "" {
+		var found int
+		err := s.db.QueryRow(`
+SELECT 1 FROM task_scope
+WHERE task_id=$1 AND approved_by_operator=true AND kind IN ('root_domain','subdomain')
+  AND domain IS NOT NULL
+  AND ($2 = domain OR right($2, length(domain)+1) = '.' || domain)
+LIMIT 1`, taskID, host).Scan(&found)
+		if err == nil {
+			return true, nil
+		}
+		if err != sql.ErrNoRows {
+			return false, err
+		}
+	}
+	live := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if ip = strings.TrimSpace(ip); ip != "" {
+			live = append(live, ip)
+		}
+	}
+	if len(live) == 0 {
+		return false, nil
+	}
+	var found int
+	err := s.db.QueryRow(`
+SELECT 1 FROM task_scope ts
+WHERE ts.task_id=$1 AND ts.approved_by_operator=true AND ts.kind IN ('ip','cidr') AND ts.net IS NOT NULL
+  AND EXISTS (SELECT 1 FROM unnest($2::text[]) AS candidate(addr) WHERE ts.net >>= try_inet(candidate.addr))
+LIMIT 1`, taskID, live).Scan(&found)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func scopeRowCovers(existing, cand TaskScope) bool {
 	switch cand.Kind {
 	case "root_domain", "subdomain":

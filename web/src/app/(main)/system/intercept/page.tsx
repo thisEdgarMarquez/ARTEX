@@ -184,6 +184,67 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+// ---- Target-gate scope auto-approval card ----
+
+function TargetScopeAutoApproveCard() {
+  const [enabled, setEnabled] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
+  const [saving, setSaving] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const r = await api.interceptGetTargetScopeAutoApprove();
+      setEnabled(r.enabled);
+    } catch (e) {
+      toast.error(t("Failed to load target-scope auto-approval: {error}", { error: (e as Error).message }));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function toggle(v: boolean) {
+    setSaving(true);
+    try {
+      await api.interceptSetTargetScopeAutoApprove(v);
+      setEnabled(v);
+      toast.success(v ? t("Target-scope auto-approval enabled") : t("Target-scope auto-approval disabled"));
+    } catch (e) {
+      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div
+      className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 ${
+        enabled ? "border-violet-400/50 bg-violet-50/40 dark:bg-violet-950/20" : "bg-muted/40"
+      }`}
+    >
+      <div className="flex items-center gap-2.5">
+        <BotIcon className={`h-5 w-5 shrink-0 ${enabled ? "text-violet-600" : "text-muted-foreground"}`} />
+        <div>
+          <p className="text-sm font-semibold leading-tight">{t("Target-gate scope auto-approval")}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">
+            {t(
+              "A new host the agent discovers is auto-pinned, with no pending approval, ONLY when it falls within task scope you (the operator) already approved — never scope the agent declared itself. Lets a task keep running against an already-approved domain/IP range while you are away.",
+            )}
+          </p>
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <span className="text-xs text-muted-foreground">{enabled ? t("Enabled") : t("Disabled")}</span>
+        <Switch checked={enabled} disabled={loading || saving} onCheckedChange={toggle} />
+      </div>
+    </div>
+  );
+}
+
 // ---- LLM fallback judge card ----
 
 const FOLLOW_ACTIVE = "0"; // profile_id 0 = follow the active/default profile
@@ -815,7 +876,8 @@ export default function InterceptPage() {
         </TabsContent>
 
         {/* ---- tab: model config ---- */}
-        <TabsContent value="judge" className="mt-4">
+        <TabsContent value="judge" className="mt-4 space-y-4">
+          <TargetScopeAutoApproveCard />
           <JudgeCard />
         </TabsContent>
       </Tabs>

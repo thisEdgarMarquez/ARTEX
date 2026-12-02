@@ -137,3 +137,81 @@ func TestAgentScopeDoesNotGrantReadsUntilOperatorApproved(t *testing.T) {
 		t.Fatalf("operator-approved company scope missing from TaskCompanyIDs: %v", companyIDs)
 	}
 }
+
+// TestTaskScopeCoversApproved is the real SQL-level guarantee the target
+// gate's scope-based auto-approval (intercept/target_gate.go) depends on:
+// only approved_by_operator=true rows ever count, so an agent cannot widen
+// its own task_scope and have the gate treat it as operator authorization —
+// the same GHSA-53wc principle TestAgentScopeDoesNotGrantReadsUntilOperatorApproved
+// pins for asset/lesson reads.
+func TestTaskScopeCoversApproved(t *testing.T) {
+	d, assets, _ := testSetup(t)
+	t.Cleanup(func() { d.Close() })
+
+	task, err := d.CreateTask("scope covers approved", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(task.ID)) })
+
+	stamp := time.Now().UnixNano()
+	root := fmt.Sprintf("covers%d.invalid", stamp)
+	sub := "api." + root
+
+	// Not covered at all yet.
+	if ok, err := assets.TaskScopeCoversApproved(task.ID, sub, nil); err != nil || ok {
+		t.Fatalf("before any scope: covered=%v err=%v, want false", ok, err)
+	}
+
+	// The agent declares the same root domain: still must NOT count, however
+	// deep the candidate host is — this is the security-critical assertion.
+	if _, err := assets.AddAgentScope(task.ID, "root_domain", root, "agent widened scope", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(task.ID, sub, nil); err != nil || ok {
+		t.Fatalf("agent-declared (unapproved) root domain: covered=%v err=%v, want false", ok, err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(task.ID, "notrelated.invalid", nil); err != nil || ok {
+		t.Fatalf("unrelated host must never match: covered=%v", ok)
+	}
+
+	// The operator approves the very same root domain: now a subdomain of it
+	// (and the root itself) are covered, but an unrelated host is still not.
+	if _, err := assets.AddOperatorScope(task.ID, "root_domain", root, "operator approved"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(task.ID, sub, nil); err != nil || !ok {
+		t.Fatalf("operator-approved root domain must cover its subdomain: covered=%v err=%v", ok, err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(task.ID, root, nil); err != nil || !ok {
+		t.Fatalf("operator-approved root domain must cover itself: covered=%v err=%v", ok, err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(task.ID, "notrelated.invalid", nil); err != nil || ok {
+		t.Fatalf("unrelated host must never match by substring: covered=%v", ok)
+	}
+
+	// IP/CIDR: an agent-declared range never counts; an operator-approved one
+	// covers any IP inside it.
+	otherTask, err := d.CreateTask("scope covers approved ip", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupErr(t, "task", d.DeleteTask(otherTask.ID)) })
+	cidr := "198.51.100.0/24"
+	ip := "198.51.100.42"
+	if _, err := assets.AddAgentScope(otherTask.ID, "cidr", cidr, "agent widened scope", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(otherTask.ID, "", []string{ip}); err != nil || ok {
+		t.Fatalf("agent-declared (unapproved) cidr: covered=%v err=%v, want false", ok, err)
+	}
+	if _, err := assets.AddOperatorScope(otherTask.ID, "cidr", cidr, "operator approved"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(otherTask.ID, "", []string{ip}); err != nil || !ok {
+		t.Fatalf("operator-approved cidr must cover an ip inside it: covered=%v err=%v", ok, err)
+	}
+	if ok, err := assets.TaskScopeCoversApproved(otherTask.ID, "", []string{"203.0.113.99"}); err != nil || ok {
+		t.Fatalf("ip outside the approved cidr must not match: covered=%v", ok)
+	}
+}

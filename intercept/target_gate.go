@@ -43,6 +43,12 @@ type targetStore interface {
 	Exemptions() ([]db.TargetExemption, string, error)
 	// LogDecision records an outcome no human took.
 	LogDecision(db.TargetDecision) error
+	// ScopeApproved reports whether host or any of ips is covered by a
+	// task_scope row of taskID with approved_by_operator=true.
+	ScopeApproved(taskID int64, host string, ips []string) (bool, error)
+	// WritePin auto-pins t for scope with no pending intercept row, recording
+	// decidedBy as the actor. Used only by the scope-based auto-approval path.
+	WritePin(scope db.TargetScopeRef, t db.InterceptTarget, decidedBy string) (*db.TargetPin, error)
 }
 
 type dbTargetStore struct{ d *db.DB }
@@ -74,6 +80,17 @@ func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
 func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
 	_, err := s.d.LogTargetDecision(r)
 	return err
+}
+
+func (s dbTargetStore) ScopeApproved(taskID int64, host string, ips []string) (bool, error) {
+	if taskID == 0 {
+		return false, nil
+	}
+	return s.d.Assets().TaskScopeCoversApproved(taskID, host, ips)
+}
+
+func (s dbTargetStore) WritePin(scope db.TargetScopeRef, t db.InterceptTarget, decidedBy string) (*db.TargetPin, error) {
+	return s.d.AutoApproveTargetPin(scope, t, decidedBy)
 }
 
 // CheckTargets decides, for one tool call of a gated scope, whether every
@@ -121,10 +138,11 @@ type targetCheck struct {
 
 // What let a target pass, recorded in checkedTarget.cover.
 const (
-	coverDerived  = "derived"   // an exemption derived from the configuration
-	coverStored   = "stored"    // a stored exemption that holds
-	coverPin      = "pin"       // a pin that holds every resolved address
-	coverNameOnly = "name_only" // a pin that is name-only for this call
+	coverDerived   = "derived"    // an exemption derived from the configuration
+	coverStored    = "stored"     // a stored exemption that holds
+	coverPin       = "pin"        // a pin that holds every resolved address
+	coverNameOnly  = "name_only"  // a pin that is name-only for this call
+	coverScopeAuto = "scope_auto" // auto-pinned: covered by operator-approved task_scope
 )
 
 // checkedTarget is one target of the call and what the gate learned about it.
@@ -262,6 +280,23 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			uses = append(uses, func() { c.pinUsed(ct, pin, nameOnly) })
 			continue
 		}
+		// Opt-in: a target with no covering pin may still be auto-pinned, never
+		// asked about, when it falls within task_scope the OPERATOR already
+		// approved (approved_by_operator=true) — never scope the agent declared
+		// itself, which is always approved_by_operator=false (see
+		// db/task_scope.go, and the GHSA-53wc protection it preserves). This is
+		// what lets a new subdomain of an already-approved root domain run
+		// unattended instead of raising a pending card for every one.
+		if c.i.TargetScopeAutoApproveEnabled() && c.ref.TaskID > 0 {
+			if covered, serr := i.targets.ScopeApproved(c.ref.TaskID, ct.Host, ct.ips); serr == nil && covered {
+				if newPin, perr := i.targets.WritePin(c.ref, ct.audit("pinned"), "system"); perr == nil {
+					ct.cover = coverScopeAuto
+					pinned := newPin
+					uses = append(uses, func() { c.scopeAutoUsed(ct, pinned) })
+					continue
+				}
+			}
+		}
 		req := TargetRequest{Host: ct.Host, Port: ct.Port, Kind: ct.Kind, ResolvedIPs: ct.ips,
 			Resolver: ct.resolver, ResolvedAt: ct.resolvedAt, Reason: "no_pin", ExemptVoid: ct.exemptVoid}
 		if len(pins) > 0 {
@@ -359,6 +394,26 @@ func (c *targetCheck) pinUsed(ct *checkedTarget, pin *db.TargetPin, nameOnly boo
 	t := ct.audit("pin_match")
 	t.PinID, t.PinVersion, t.PinnedIPs, t.NameOnlyEffective = pin.ID, pin.Version, pin.PinnedIPs, pin.NameOnlyEffective || nameOnly
 	c.log("allowed", fmt.Sprintf("Target %s is covered by pin v%d of %s.", ct.Target, pin.Version, c.scope.scopeName()), "", t)
+}
+
+// scopeAutoUsed logs the first call of this process that auto-pins a target
+// against operator-approved task_scope, same once-per-pin dedup as pinUsed.
+func (c *targetCheck) scopeAutoUsed(ct *checkedTarget, pin *db.TargetPin) {
+	if _, seen := c.i.firstUse.LoadOrStore(fmt.Sprintf("pin|%d", pin.ID), true); seen {
+		return
+	}
+	t := ct.audit("pinned")
+	t.PinID, t.PinVersion, t.PinnedIPs = pin.ID, pin.Version, pin.PinnedIPs
+	reason := fmt.Sprintf("Target %s is within operator-approved task scope for %s; pinned automatically (v%d).",
+		ct.Target, c.scope.scopeName(), pin.Version)
+	action := "allow"
+	audit := auditFor(c.ctx, Decision{Action: action, Message: reason}, c.input, "allowed")
+	audit.ExecutionStatus = "unknown"
+	t.RedirectFrom = c.redirectFrom
+	audit.Targets = []db.InterceptTarget{t}
+	_, agentName := taskInfoFromCtx(c.ctx)
+	_ = c.i.targets.LogDecision(db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
+		ToolInput: c.input, Status: "allowed", Reason: reason, Audit: audit, Source: "scope_auto"})
 }
 
 // blockRule matches the asset block rules against a target: its name, and its

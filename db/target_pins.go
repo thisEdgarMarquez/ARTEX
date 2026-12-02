@@ -389,15 +389,45 @@ WHERE `+targetPinScope+` AND host=$3 AND port=$4 AND status='active' FOR UPDATE`
 	if resolvedAt.IsZero() {
 		resolvedAt = time.Now().UTC()
 	}
+	// interceptID 0 means "no pending row carried this pin" (the scope-based
+	// auto-approval path, AutoApproveTargetPin): the column is nullable and has
+	// no FK, but a literal 0 would look like a real id, so store NULL instead.
+	var interceptIDParam *int64
+	if interceptID > 0 {
+		interceptIDParam = &interceptID
+	}
 	pin, err := scanTargetPin(tx.QueryRow(`
 INSERT INTO target_pins(task_id, conversation_id, host, port, version, pinned_ips, resolver, resolved_at, intercept_id, decided_by, decided_from, name_only_effective)
 VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $8, $9, $10, $11, $12)
 RETURNING `+targetPinCols,
-		taskID, convID, t.Host, t.Port, version, pinned, t.Resolver, resolvedAt, interceptID, approver, remoteAddr, t.NameOnlyEffective))
+		taskID, convID, t.Host, t.Port, version, pinned, t.Resolver, resolvedAt, interceptIDParam, approver, remoteAddr, t.NameOnlyEffective))
 	if err != nil {
 		return nil, err
 	}
 	t.Outcome, t.PinID, t.PinVersion, t.PinnedIPs = "pinned", pin.ID, pin.Version, pin.PinnedIPs
+	return pin, nil
+}
+
+// AutoApproveTargetPin pins t for scope without a pending intercept row: used
+// when the target gate auto-approves a target that falls within
+// operator-approved task_scope (TaskScopeCoversApproved), instead of raising a
+// pending TargetRequest. decidedBy is written to decided_by (e.g. "system");
+// the caller is responsible for also recording the audit trail via
+// LogTargetDecision, since this call opens no intercept_pending row to attach
+// it to.
+func (d *DB) AutoApproveTargetPin(scope TargetScopeRef, t InterceptTarget, decidedBy string) (*TargetPin, error) {
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	pin, err := writeTargetPin(tx, scope, 0, &t, decidedBy, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return pin, nil
 }
 
@@ -411,11 +441,16 @@ type TargetDecision struct {
 	Status    string // allowed | denied
 	Reason    string
 	Audit     *InterceptAudit
+	// Source overrides decision_source; empty keeps the historical default,
+	// "target". The scope-based auto-approval path (intercept/target_gate.go)
+	// sets "scope_auto" so it is distinguishable in the intercept history from
+	// a block, an exemption or a pin-reuse decision.
+	Source string
 }
 
 // LogTargetDecision records a target-gate outcome as an already-decided row
-// (decided_by = system, decision_source = target). It opens no request and
-// never pins.
+// (decided_by = system, decision_source = r.Source or "target" if unset). It
+// opens no request and never pins.
 func (d *DB) LogTargetDecision(r TargetDecision) (int64, error) {
 	if err := r.Scope.check(); err != nil {
 		return 0, err
@@ -424,12 +459,16 @@ func (d *DB) LogTargetDecision(r TargetDecision) (int64, error) {
 	if len(raw) == 0 {
 		raw = json.RawMessage("{}")
 	}
+	source := r.Source
+	if source == "" {
+		source = "target"
+	}
 	taskID, convID := r.Scope.pendingScope()
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, decision_source, audit, decided_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), 'target', $8, 'system') RETURNING id`,
-		convID, taskID, r.AgentName, r.ToolName, raw, r.Status, r.Reason, firstAudit([]*InterceptAudit{r.Audit})).Scan(&id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), $9, $8, 'system') RETURNING id`,
+		convID, taskID, r.AgentName, r.ToolName, raw, r.Status, r.Reason, firstAudit([]*InterceptAudit{r.Audit}), source).Scan(&id)
 	return id, err
 }
 

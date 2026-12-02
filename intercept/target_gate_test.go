@@ -24,6 +24,9 @@ type fakeStore struct {
 	fail   map[string]error // by method name
 	reads  int
 	logged []db.TargetDecision
+	// scopeApproved: hosts/ips the fake task_scope treats as operator-approved,
+	// for ScopeApproved. nil or false means "not covered".
+	scopeApproved map[string]bool
 }
 
 func (s *fakeStore) read(method string) error {
@@ -62,6 +65,45 @@ func (s *fakeStore) LogDecision(r db.TargetDecision) error {
 	defer s.mu.Unlock()
 	s.logged = append(s.logged, r)
 	return nil
+}
+
+func (s *fakeStore) ScopeApproved(_ int64, host string, ips []string) (bool, error) {
+	if err := s.read("ScopeApproved"); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.scopeApproved[host] {
+		return true, nil
+	}
+	for _, ip := range ips {
+		if s.scopeApproved[ip] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *fakeStore) WritePin(_ db.TargetScopeRef, t db.InterceptTarget, decidedBy string) (*db.TargetPin, error) {
+	if err := s.read("WritePin"); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pin := &db.TargetPin{ID: int64(len(s.pins) + 1), Host: t.Host, Port: t.Port, Version: 1,
+		Status: db.TargetPinActive, PinnedIPs: slices.Clone(t.ResolvedIPs), DecidedBy: decidedBy}
+	for _, p := range s.pins {
+		if p.Host != t.Host || p.Port != t.Port {
+			continue
+		}
+		pin.Version++
+		if p.Status == db.TargetPinActive {
+			p.Status = db.TargetPinSuperseded
+			pin.PinnedIPs = append(pin.PinnedIPs, p.PinnedIPs...)
+		}
+	}
+	s.pins = append(s.pins, pin)
+	return pin, nil
 }
 
 // approve pins what the request displays: a new version that holds the
@@ -1063,5 +1105,94 @@ func TestSystemResolverAndLimits(t *testing.T) {
 	}
 	if !slices.Contains(res.ips, "127.0.0.1") && !slices.Contains(res.ips, "::1") {
 		t.Fatalf("localhost = %v, want a loopback address", res.ips)
+	}
+}
+
+// boolPtr is a tiny helper for setting Interceptor.scopeAutoApproveOverride
+// (a *bool, since the override itself distinguishes "unset" from "false").
+func boolPtr(b bool) *bool { return &b }
+
+// TestScopeAutoApproveOffByDefault: with the opt-in never enabled (the
+// production default — no override set, no database), a target covered by
+// task_scope still asks, exactly as before this feature existed.
+func TestScopeAutoApproveOffByDefault(t *testing.T) {
+	g := newGate(t)
+	g.store.scopeApproved = map[string]bool{"sub.scoped.example": true}
+	g.res.set("sub.scoped.example", "203.0.113.10")
+	g.requests("scope covered but auto-approve never enabled", g.check("WebFetch", `{"url":"https://sub.scoped.example/"}`))
+}
+
+// TestScopeAutoApprovePinsCoveredTarget: with the opt-in enabled and the host
+// covered (standing in for an operator-approved task_scope row), the gate
+// pins it itself and the call passes with no pending request — and the audit
+// trail records it distinctly as "scope_auto", not a human or a classic pin.
+func TestScopeAutoApprovePinsCoveredTarget(t *testing.T) {
+	g := newGate(t)
+	g.ic.scopeAutoApproveOverride = boolPtr(true)
+	g.store.scopeApproved = map[string]bool{"sub.scoped.example": true}
+	g.res.set("sub.scoped.example", "203.0.113.10")
+	g.passes("scope-covered host auto-pins", g.check("WebFetch", `{"url":"https://sub.scoped.example/"}`))
+
+	if len(g.store.pins) != 1 || g.store.pins[0].Host != "sub.scoped.example" || g.store.pins[0].DecidedBy != "system" {
+		t.Fatalf("pins = %+v, want one auto-written pin decided by system", g.store.pins)
+	}
+	if got := g.store.outcomes(); !slices.Equal(got, []string{"allowed/pinned"}) {
+		t.Fatalf("outcomes = %v", got)
+	}
+	if src := g.store.logged[0].Source; src != "scope_auto" {
+		t.Fatalf("decision source = %q, want scope_auto", src)
+	}
+
+	// The pin it just wrote covers the next call too, through the ordinary pin
+	// path (coverPin), without asking ScopeApproved again.
+	g.store.fail["ScopeApproved"] = errors.New("must not be consulted once pinned")
+	g.passes("second call uses the written pin", g.check("WebFetch", `{"url":"https://sub.scoped.example/"}`))
+}
+
+// TestScopeAutoApproveNeverOverridesABlockRule: the critical ordering
+// guarantee. Even with the opt-in enabled and the host "covered" by scope, an
+// asset block rule still wins — scope-based auto-approval must never be a way
+// around an explicit deny.
+func TestScopeAutoApproveNeverOverridesABlockRule(t *testing.T) {
+	g := newGate(t)
+	g.ic.scopeAutoApproveOverride = boolPtr(true)
+	g.store.scopeApproved = map[string]bool{"sub.scoped.example": true}
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "sub.scoped.example"}}
+	g.res.set("sub.scoped.example", "203.0.113.10")
+	g.blocked("block rule beats scope auto-approval", TargetRuleBlocked, g.check("WebFetch", `{"url":"https://sub.scoped.example/"}`))
+	if len(g.store.pins) != 0 {
+		t.Fatalf("pins = %+v, want none: a blocked target must never be pinned", g.store.pins)
+	}
+}
+
+// TestScopeAutoApproveNotCoveredStillAsks: the opt-in is on, but the host is
+// not covered (standing in for task_scope that exists only because the AGENT
+// declared it, never approved_by_operator — see
+// db/task_scope_read_approval_test.go's GHSA-53wc coverage, and
+// db.TaskScopeCoversApproved's own test for the real SQL guarantee). The gate
+// must fall through to the ordinary pending request, not invent coverage.
+func TestScopeAutoApproveNotCoveredStillAsks(t *testing.T) {
+	g := newGate(t)
+	g.ic.scopeAutoApproveOverride = boolPtr(true)
+	// No entry in g.store.scopeApproved for this host: ScopeApproved reports false.
+	g.res.set("unscoped.example", "203.0.113.20")
+	g.requests("agent-only scope never auto-approves", g.check("WebFetch", `{"url":"https://unscoped.example/"}`))
+	if len(g.store.pins) != 0 {
+		t.Fatalf("pins = %+v, want none", g.store.pins)
+	}
+}
+
+// TestScopeAutoApproveFailsSafeOnStoreError: if ScopeApproved itself errors
+// (e.g. the database is unreachable), the gate must not treat that as
+// coverage — it falls through to the ordinary pending request.
+func TestScopeAutoApproveFailsSafeOnStoreError(t *testing.T) {
+	g := newGate(t)
+	g.ic.scopeAutoApproveOverride = boolPtr(true)
+	g.store.scopeApproved = map[string]bool{"sub.scoped.example": true}
+	g.store.fail["ScopeApproved"] = errors.New("database unreachable")
+	g.res.set("sub.scoped.example", "203.0.113.10")
+	g.requests("ScopeApproved error never auto-approves", g.check("WebFetch", `{"url":"https://sub.scoped.example/"}`))
+	if len(g.store.pins) != 0 {
+		t.Fatalf("pins = %+v, want none", g.store.pins)
 	}
 }

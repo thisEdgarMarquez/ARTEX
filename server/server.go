@@ -1163,6 +1163,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/target-gate/exemptions", s.targetGateGetExemptions)
 	mux.HandleFunc("PUT /api/target-gate/exemptions", s.targetGateSetExemptions)
 	mux.HandleFunc("GET /api/target-gate/exemptions/history", s.targetGateExemptionHistory)
+	mux.HandleFunc("GET /api/intercept/target-scope-auto-approve", s.interceptGetTargetScopeAutoApprove)
+	mux.HandleFunc("PUT /api/intercept/target-scope-auto-approve", s.interceptSetTargetScopeAutoApprove)
 	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // cumulative token usage of fallback approval

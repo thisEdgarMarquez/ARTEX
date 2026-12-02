@@ -1581,6 +1581,11 @@ export const api = {
     if (!r.ok) throw new Error(await r.text());
   },
 
+  // ---- intercept target-gate scope auto-approval (opt-in) ----
+  interceptGetTargetScopeAutoApprove: () => get<{ enabled: boolean }>("/intercept/target-scope-auto-approve"),
+  interceptSetTargetScopeAutoApprove: (enabled: boolean) =>
+    put<{ ok: boolean }>("/intercept/target-scope-auto-approve", { enabled }),
+
   // ---- intercept LLM judge (model fallback approval, global config) ----
   interceptGetJudgeConfig: () => get<JudgeConfig>("/intercept/judge"),
   interceptSetJudgeConfig: (cfg: JudgeConfig) => put<{ ok: boolean }>("/intercept/judge", cfg),

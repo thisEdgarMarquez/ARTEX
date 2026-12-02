@@ -224,6 +224,12 @@ type Interceptor struct {
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string
+	// scopeAutoApproveOverride bypasses the database read in
+	// TargetScopeAutoApproveEnabled (nil = read the setting normally).
+	// Test-only: no production wiring ever sets it; the gate's own tests build
+	// an Interceptor with no database (New(nil)) and set this field directly,
+	// same package, to exercise both the enabled and the default-off path.
+	scopeAutoApproveOverride *bool
 	// targets is what the target gate reads and writes; resolve resolves the
 	// names it checks. firstUse holds the exemptions and pin versions whose first
 	// use this process has logged.
@@ -554,6 +560,38 @@ func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) strin
 		}
 	}
 	return def
+}
+
+// --- Target-gate scope auto-approval ---
+
+// settingTargetScopeAutoApprove is the settings key for the opt-in that lets
+// the target gate pin a target automatically, without a pending approval,
+// when it falls within task_scope the OPERATOR already approved
+// (approved_by_operator=true). Off by default: enabling it is a deliberate
+// security-posture change the operator must opt into, never a silent one.
+// It never covers scope the agent declared itself (source agent/auto is
+// always approved_by_operator=false, see db/task_scope.go), so it cannot be
+// used to self-authorize a new target the way GHSA-53wc guarded against for
+// asset/lesson reads.
+const settingTargetScopeAutoApprove = "target_gate_scope_auto_approve"
+
+// TargetScopeAutoApproveEnabled reports whether the target gate should
+// auto-pin targets covered by operator-approved task_scope. Fails closed
+// (false, i.e. no auto-approval) when this Interceptor has no database, as
+// some gate-only test fixtures construct it.
+func (i *Interceptor) TargetScopeAutoApproveEnabled() bool {
+	if i.scopeAutoApproveOverride != nil {
+		return *i.scopeAutoApproveOverride
+	}
+	if i.db == nil {
+		return false
+	}
+	return i.db.GetBool(settingTargetScopeAutoApprove, false)
+}
+
+// SetTargetScopeAutoApproveEnabled persists the opt-in.
+func (i *Interceptor) SetTargetScopeAutoApproveEnabled(enabled bool) error {
+	return i.db.SetBool(settingTargetScopeAutoApprove, enabled)
 }
 
 // GetJudgeConfig returns the resolved judge configuration for the API/UI. Prompt
