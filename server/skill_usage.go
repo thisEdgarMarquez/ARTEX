@@ -40,30 +40,42 @@ func meterSkillTool(t actool.CoreTool, pg *db.DB, reg *skill.Registry, agentKey 
 }
 
 func (m *meteredSkill) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	m.record(input)
+	resolved := m.record(input)
+	if resolved != nil && resolved.Dir != "" && tc != nil && tc.WorkingDir != "" {
+		// Best-effort: a skill with no resources beyond SKILL.md, or a sync
+		// failure, must never turn into a failed skill invocation — the
+		// meta-tool already did its real job (injecting the instructions).
+		if err := syncSkillResources(resolved.Dir, tc.WorkingDir); err != nil {
+			log.Printf("[skillusage] sync resources for %q into %s: %v", resolved.Name, tc.WorkingDir, err)
+		}
+	}
 	return m.CoreTool.Call(ctx, input, tc)
 }
 
-// record appends the ledger row. Best-effort by design: a metering failure must
-// never turn into a failed skill invocation, so every error path just logs.
-func (m *meteredSkill) record(input json.RawMessage) {
+// record appends the ledger row and returns the resolved skill (nil on a
+// miss), so Call can also sync its resources without resolving the name
+// twice. Best-effort by design: a metering failure must never turn into a
+// failed skill invocation, so every error path just logs.
+func (m *meteredSkill) record(input json.RawMessage) *skill.Skill {
 	var in struct {
 		Name string `json:"name"`
 		Args string `json:"args"`
 	}
 	if err := json.Unmarshal(input, &in); err != nil {
-		return // malformed call; norma will reject it too
+		return nil // malformed call; norma will reject it too
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		return
+		return nil
 	}
 	// Resolve to the directory name so the ledger keys match agent_skill_visibility
 	// and the skills page (a skill's display Name can differ from its directory).
 	found := false
+	var resolved *skill.Skill
 	if m.reg != nil {
 		if s, ok := m.reg.Get(name); ok {
 			found = true
+			resolved = &s
 			if s.Dir != "" {
 				name = filepath.Base(s.Dir)
 			}
@@ -85,4 +97,5 @@ func (m *meteredSkill) record(input json.RawMessage) {
 	if err != nil {
 		log.Printf("[skillusage] insert: %v", err)
 	}
+	return resolved
 }

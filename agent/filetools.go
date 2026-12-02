@@ -193,8 +193,16 @@ func (w *workRoot) rel(p string) (string, error) {
 	return p, nil
 }
 
-// refuse answers a path outside the working directory.
+// refuse answers a path outside the working directory. In sandbox mode, Bash
+// runs in a worker container that only ever mounts the task's own working
+// directory (see docs/SANDBOX.md): a path outside it is unreachable by Bash
+// too, so the suggestion to "use Bash" would send the agent nowhere. Outside
+// sandbox mode Bash does share the server's filesystem, so it is still a real
+// way to reach the path.
 func (w *workRoot) refuse(p string) actool.Result {
+	if SandboxRequired() {
+		return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too), and this task's sandbox confines Bash to the same directory: neither can reach a path outside it.", p, w.dir))
+	}
 	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
 }
 
