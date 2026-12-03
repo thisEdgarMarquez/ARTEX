@@ -20,6 +20,7 @@ import type {
   InterceptAudit,
   InterceptPending,
   InterceptRule,
+  KnowledgeItem,
   LLMPoolStatus,
   LLMProfile,
   LLMTask,
@@ -4446,3 +4447,53 @@ export function llmRecordDetail(id: number, records = llmRecords) {
     ].join("\n"),
   };
 }
+
+// ── Knowledge base (vulnerability reports / techniques, agent.knowledge_base_search) ──
+export const knowledgeItems: KnowledgeItem[] = [
+  {
+    id: 1,
+    type: "vulnerability_report",
+    title: "Error-based SQL injection in the site search API",
+    content:
+      "## Summary\nThe `q` parameter of `/search` is concatenated into a raw SQL query, allowing error-based SQL injection.\n\n## Reproduction\n`GET /search?q=1%27` returns a database error leaking the query structure.\n\n## Impact\nFull read access to the `customers` table via UNION-based extraction.\n\n## Remediation\nUse parameterized queries; never interpolate user input into SQL strings.",
+    tags: ["sqli", "cwe-89", "api"],
+    source: "Acme engagement 2026-Q1",
+    created_by: "demo",
+    created_at: "2026-01-12T10:00:00Z",
+    updated_at: "2026-01-12T10:00:00Z",
+  },
+  {
+    id: 2,
+    type: "technique",
+    title: "Linux privilege escalation via SUID binaries",
+    content:
+      "## Summary\nBinaries with the SUID bit set run with the owner's privileges regardless of who executes them.\n\n## Reproduction\n`find / -perm -4000 -type f 2>/dev/null` lists SUID binaries; check each against GTFOBins for a known escalation path.\n\n## Remediation\nRemove the SUID bit from binaries that do not need it; audit custom SUID binaries for unsafe exec calls.",
+    tags: ["linux", "privesc"],
+    created_by: "demo",
+    created_at: "2026-01-20T09:30:00Z",
+    updated_at: "2026-02-01T15:45:00Z",
+  },
+  {
+    id: 3,
+    type: "vulnerability_report",
+    title: "IDOR on the invoice download endpoint",
+    content:
+      "## Summary\n`/api/invoices/{id}/download` does not verify that the requesting user owns invoice `{id}`.\n\n## Reproduction\nAuthenticate as user A, then request another user's invoice id directly.\n\n## Impact\nCross-tenant disclosure of billing documents.\n\n## Remediation\nCheck ownership server-side on every object reference, not just on the listing endpoint.",
+    tags: ["idor", "cwe-639", "api"],
+    source: "Acme engagement 2026-Q1",
+    created_by: "demo",
+    created_at: "2026-02-03T11:20:00Z",
+    updated_at: "2026-02-03T11:20:00Z",
+  },
+  {
+    id: 4,
+    type: "technique",
+    title: "Detecting reflected XSS with parameter reflection probes",
+    content:
+      "## Summary\nA quick way to find reflected XSS candidates before testing payloads.\n\n## Reproduction\nSend a unique marker string in every parameter, then grep the response for it unescaped; those parameters are reflection candidates for payload testing.\n\n## Remediation\n(n/a — offensive technique note)",
+    tags: ["xss", "cwe-79", "recon"],
+    created_by: "demo",
+    created_at: "2026-02-10T08:00:00Z",
+    updated_at: "2026-02-10T08:00:00Z",
+  },
+];

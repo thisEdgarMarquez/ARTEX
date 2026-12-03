@@ -1983,3 +1983,41 @@ export interface InterceptPendingSummary {
   total: number;
   agents: { agent_name: string; count: number }[];
 }
+
+// ── Knowledge base (BM25-searchable vulnerability reports / techniques, agent.knowledge_base_search) ──
+
+export type KnowledgeType = "vulnerability_report" | "technique";
+
+export interface KnowledgeItem {
+  id: number;
+  type: KnowledgeType;
+  title: string;
+  content: string; // markdown
+  tags: string[];
+  source?: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// KnowledgeItemInput is the create/update request body; the server re-chunks and re-indexes on every write.
+export interface KnowledgeItemInput {
+  type: KnowledgeType;
+  title: string;
+  content: string;
+  tags: string[];
+  source?: string;
+}
+
+export interface KnowledgePage {
+  items: KnowledgeItem[];
+  total: number;
+}
+
+export interface KnowledgeQuery {
+  page: number;
+  pageSize: number;
+  type?: "all" | KnowledgeType;
+  tag?: string;
+  query?: string;
+}

@@ -21,6 +21,7 @@ import type {
   FindingTraffic,
   FindingTrafficBinding,
   IntentAsset,
+  KnowledgeItem,
   ScopeRow,
   Task,
   TaskArchive,
@@ -44,6 +45,7 @@ const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
 const mockFindings = structuredClone(D.findings);
+const mockKnowledgeItems: KnowledgeItem[] = structuredClone(D.knowledgeItems);
 const mockLLMRecords = structuredClone(D.llmRecords);
 const mockTaskTemplates = structuredClone(D.taskTemplates);
 const mockTaskCategories = structuredClone(D.taskCategories);
@@ -2568,6 +2570,67 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg.at(-1) === "side-questions") {
     if (m === "GET") return { items: [], current: null, next_cursor: 0, snapshot: null };
     if (m === "POST") throw new Error("demo mode does not support side questions");
+  }
+
+  // ── Knowledge base (/knowledge-base) ──
+  if (path === "/knowledge-base" && m === "GET") {
+    const typeFilter = q.get("type") ?? "";
+    const tagFilter = (q.get("tag") ?? "").trim().toLowerCase();
+    const query = (q.get("q") ?? "").trim().toLowerCase();
+    const filtered = mockKnowledgeItems.filter((item) => {
+      if (typeFilter && item.type !== typeFilter) return false;
+      if (tagFilter && !item.tags.some((tag) => tag.toLowerCase().includes(tagFilter))) return false;
+      if (!query) return true;
+      return `${item.title} ${item.content} ${item.tags.join(" ")}`.toLowerCase().includes(query);
+    });
+    const page = Math.max(1, Number(q.get("page")) || 1);
+    const size = Math.min(100, Math.max(1, Number(q.get("limit")) || 20));
+    const offset = (page - 1) * size;
+    return { items: filtered.slice(offset, offset + size), total: filtered.length };
+  }
+  if (path === "/knowledge-base" && m === "POST") {
+    const id = mockKnowledgeItems.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+    const now = new Date().toISOString();
+    const created: KnowledgeItem = {
+      id,
+      type: (b.type as KnowledgeItem["type"]) ?? "technique",
+      title: (b.title as string) ?? "",
+      content: (b.content as string) ?? "",
+      tags: Array.isArray(b.tags) ? (b.tags as string[]) : [],
+      source: (b.source as string) || undefined,
+      created_by: "demo",
+      created_at: now,
+      updated_at: now,
+    };
+    mockKnowledgeItems.unshift(created);
+    return created;
+  }
+  if (seg[0] === "knowledge-base" && seg.length === 2 && m === "GET") {
+    const found = mockKnowledgeItems.find((item) => item.id === Number(seg[1]));
+    if (!found) throw new Error("knowledge item not found");
+    return found;
+  }
+  if (seg[0] === "knowledge-base" && seg.length === 2 && m === "PUT") {
+    const idx = mockKnowledgeItems.findIndex((item) => item.id === Number(seg[1]));
+    if (idx === -1) throw new Error("knowledge item not found");
+    const current = mockKnowledgeItems[idx];
+    const updated: KnowledgeItem = {
+      ...current,
+      type: (b.type as KnowledgeItem["type"]) ?? current.type,
+      title: (b.title as string) ?? current.title,
+      content: (b.content as string) ?? current.content,
+      tags: Array.isArray(b.tags) ? (b.tags as string[]) : current.tags,
+      source: (b.source as string) || undefined,
+      updated_at: new Date().toISOString(),
+    };
+    mockKnowledgeItems[idx] = updated;
+    return updated;
+  }
+  if (seg[0] === "knowledge-base" && seg.length === 2 && m === "DELETE") {
+    const id = Number(seg[1]);
+    const idx = mockKnowledgeItems.findIndex((item) => item.id === id);
+    if (idx !== -1) mockKnowledgeItems.splice(idx, 1);
+    return { deleted: idx !== -1, id };
   }
 
   // ── Write fallback: succeed without persisting ──

@@ -59,6 +59,10 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  KnowledgeItem,
+  KnowledgeItemInput,
+  KnowledgePage,
+  KnowledgeQuery,
   LLMPoolStatus,
   LLMProfile,
   LLMRecordDetail,
@@ -1632,4 +1636,19 @@ export const api = {
   // ledger, exact per call, covering per-agent bindings / pooling / interrupted spend).
   tokensByModel: (task: string) =>
     get<{ models: ModelTokenStat[] }>(`/llm/records/by-model?task=${encodeURIComponent(task)}`),
+
+  // ---- knowledge base (vulnerability reports / techniques consumed by knowledge_base_search) ----
+  knowledgeList: (q: KnowledgeQuery) => {
+    const p = new URLSearchParams();
+    p.set("page", String(q.page));
+    p.set("limit", String(q.pageSize));
+    if (q.type && q.type !== "all") p.set("type", q.type);
+    if (q.tag) p.set("tag", q.tag);
+    if (q.query) p.set("q", q.query);
+    return get<KnowledgePage>(`/knowledge-base?${p.toString()}`);
+  },
+  getKnowledge: (id: number) => get<KnowledgeItem>(`/knowledge-base/${id}`),
+  createKnowledge: (fields: KnowledgeItemInput) => post<KnowledgeItem>("/knowledge-base", fields),
+  updateKnowledge: (id: number, fields: KnowledgeItemInput) => put<KnowledgeItem>(`/knowledge-base/${id}`, fields),
+  deleteKnowledge: (id: number) => del<{ deleted: boolean; id: number }>(`/knowledge-base/${id}`),
 };
