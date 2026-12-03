@@ -26,6 +26,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/ragstore"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/server"
 )
@@ -129,6 +130,12 @@ func run() int {
 		// Scope export for the optional egress-guard overlay, invoked by egress-guard/export-scope.sh.
 		exportEgressGuardScope = flag.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
 		exportEgressGuardTasks = flag.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
+		// One-off bulk loader for an existing archive of reports/techniques, so the
+		// first ~thousands of items don't go through the UI one at a time; the UI
+		// (web/.../function/knowledge) is for the ongoing add/edit flow afterwards.
+		knowledgeImport     = flag.Bool("knowledge-import", false, "bulk-import .md/.txt files from -knowledge-import-dir into the knowledge base, then exit")
+		knowledgeImportDir  = flag.String("knowledge-import-dir", "", "directory of .md/.txt files to import (used with -knowledge-import)")
+		knowledgeImportType = flag.String("knowledge-import-type", "vulnerability_report", "knowledge item type for -knowledge-import: vulnerability_report or technique")
 	)
 	flag.Parse()
 
@@ -137,6 +144,9 @@ func run() int {
 	}
 	if *exportEgressGuardScope {
 		return runExportEgressGuardScope(*exportEgressGuardTasks, os.Stdout)
+	}
+	if *knowledgeImport {
+		return runKnowledgeImport(*knowledgeImportDir, *knowledgeImportType)
 	}
 
 	// hand the build version and source revision to the server package so
@@ -448,6 +458,87 @@ func runRotateSecrets(oldPath, newPath string) int {
 	}
 	slog.Info("[rotate-secrets] completed", "rotated_values", rotated, "auth_password_version", pwdVer)
 	return 0
+}
+
+// runKnowledgeImport bulk-loads every .md/.txt file directly under dir into
+// the knowledge base as typ, using the exact same ragstore.Store.Create the
+// HTTP handler uses (chunking included) — so a one-time archive of thousands
+// of existing reports doesn't go through the API one request at a time.
+// Title = the file's first "# " markdown heading, or its base name if none.
+func runKnowledgeImport(dir, typ string) int {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		slog.Error("[knowledge-import] -knowledge-import-dir is required")
+		return 2
+	}
+	if typ != "vulnerability_report" && typ != "technique" {
+		slog.Error("[knowledge-import] -knowledge-import-type must be vulnerability_report or technique", "got", typ)
+		return 2
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		slog.Error("[knowledge-import] read dir failed", "dir", dir, "err", err)
+		return 1
+	}
+	dsn, _, err := config.PostgresDSN()
+	if err != nil {
+		slog.Error("[knowledge-import] database DSN unavailable", "err", err)
+		return 1
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		slog.Error("[knowledge-import] open database failed", "err", err)
+		return 1
+	}
+	defer pg.Close()
+	store := ragstore.New(pg.DB)
+
+	imported, failed := 0, 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext != ".md" && ext != ".txt" {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		content, err := os.ReadFile(path)
+		if err != nil {
+			slog.Error("[knowledge-import] read file failed", "path", path, "err", err)
+			failed++
+			continue
+		}
+		title := knowledgeImportTitle(string(content), e.Name())
+		if _, err := store.Create(context.Background(), ragstore.Item{
+			Type: typ, Title: title, Content: string(content), CreatedBy: "knowledge-import",
+		}); err != nil {
+			slog.Error("[knowledge-import] import failed", "path", path, "err", err)
+			failed++
+			continue
+		}
+		imported++
+	}
+	slog.Info("[knowledge-import] completed", "dir", dir, "type", typ, "imported", imported, "failed", failed)
+	if failed > 0 && imported == 0 {
+		return 1
+	}
+	return 0
+}
+
+// knowledgeImportTitle takes the file's first "# " markdown heading as the
+// item title, falling back to its base name (without extension) when it has
+// none.
+func knowledgeImportTitle(content, fileName string) string {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if after, ok := strings.CutPrefix(line, "# "); ok {
+			if title := strings.TrimSpace(after); title != "" {
+				return title
+			}
+		}
+	}
+	return strings.TrimSuffix(fileName, filepath.Ext(fileName))
 }
 
 // envDuration reads a Go duration environment variable (or integer seconds),

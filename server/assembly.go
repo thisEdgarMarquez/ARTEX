@@ -13,6 +13,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/ragstore"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -276,6 +277,21 @@ func seedPrompts(pg *db.DB) {
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
 // and default params get injected. MCP/skill/host tools have no row and pass through.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
+	kb := ragstore.New(pg.DB)
+	agent.SetKnowledgeBaseSearch(func(ctx context.Context, query, typ string, tags []string, limit int) ([]agent.KnowledgeSearchResult, error) {
+		results, err := kb.Search(ctx, query, ragstore.SearchFilter{Type: typ, Tags: tags}, limit)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]agent.KnowledgeSearchResult, len(results))
+		for i, r := range results {
+			out[i] = agent.KnowledgeSearchResult{
+				ItemID: r.ItemID, Title: r.Title, Type: r.Type, Tags: r.Tags,
+				SectionHeading: r.SectionHeading, Content: r.Content, Score: r.Score,
+			}
+		}
+		return out, nil
+	})
 	agent.SetFindingTrafficBindingEnabled(func() bool { return pg.GetBool(settingAgentTrafficBinding, false) })
 	agent.SetTrafficCaptureEnabled(func() bool { return pg.GetBool(settingTrafficCapture, false) })
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).

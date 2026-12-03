@@ -939,6 +939,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/companies/{id}/scope", s.addCompanyScope)
 	mux.HandleFunc("POST /api/companies/reattribute", s.reattribute)
 
+	// knowledge base: the user's own vulnerability reports and techniques
+	mux.HandleFunc("GET /api/knowledge-base", s.listKnowledgeItems)
+	mux.HandleFunc("POST /api/knowledge-base", s.createKnowledgeItem)
+	mux.HandleFunc("GET /api/knowledge-base/{id}", s.getKnowledgeItem)
+	mux.HandleFunc("PUT /api/knowledge-base/{id}", s.updateKnowledgeItem)
+	mux.HandleFunc("DELETE /api/knowledge-base/{id}", s.deleteKnowledgeItem)
+
 	mux.HandleFunc("GET /api/exploration/frontier", s.frontier)
 	mux.HandleFunc("GET /api/exploration/findings", s.findings)
 	mux.HandleFunc("GET /api/exploration/findings/groups", s.findingGroups)
