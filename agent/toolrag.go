@@ -4,13 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
+	"github.com/Autumn-27/artex/bm25"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -27,10 +26,15 @@ const (
 )
 
 // toolRAGCore is always kept when bound and never counts against k.
+// knowledge_lookup/knowledge_base_search are here so the projection can never
+// silently drop a knowledge-retrieval tool just because the round's query
+// text doesn't share vocabulary with the tool's own name/description — the
+// one case this projection exists for is exactly the one that would hide it.
 var toolRAGCore = map[string]bool{
 	"record_fact": true, "insert_assets": true, "report_finding": true, "list_findings": true,
 	"graph_overview": true, "node_detail": true, "add_intent": true, "steer_work": true,
 	"ask_operator": true, "prove_goal": true, "goal_met": true, "list_assets": true, "lease_status": true, "wait_for_lease": true, "task_brief": true,
+	"knowledge_lookup": true, "knowledge_base_search": true,
 }
 
 type toolQueryKey struct{}
@@ -101,14 +105,12 @@ func rankTools(query string, tools []actool.CoreTool, score ToolScorer) ([]actoo
 	return out, nil
 }
 
-// bm25Score is the default ToolScorer: Okapi BM25 (k1=1.2, b=0.75) over each tool's
-// name + description + parameter names, IDF computed across the candidate set.
+// bm25Score is the default ToolScorer: it builds one document string per tool
+// (name + description + parameter names) and delegates the actual Okapi BM25
+// ranking to the shared bm25 package (also used by the knowledge-base
+// retrieval rerank).
 func bm25Score(query string, tools []actool.CoreTool) ([]float64, error) {
-	const k1, b = 1.2, 0.75
-	docs := make([]map[string]int, len(tools))
-	lens := make([]float64, len(tools))
-	df := map[string]int{}
-	var total float64
+	docs := make([]string, len(tools))
 	for i, t := range tools {
 		text := t.Name() + " " + t.Description()
 		if props, ok := t.InputSchema()["properties"].(map[string]any); ok {
@@ -116,39 +118,9 @@ func bm25Score(query string, tools []actool.CoreTool) ([]float64, error) {
 				text += " " + p
 			}
 		}
-		tf := map[string]int{}
-		for _, w := range tokenize(text) {
-			tf[w]++
-			lens[i]++
-		}
-		for w := range tf {
-			df[w]++
-		}
-		docs[i], total = tf, total+lens[i]
+		docs[i] = text
 	}
-	scores := make([]float64, len(tools))
-	n := float64(len(tools))
-	avg, seen := math.Max(total/math.Max(n, 1), 1), map[string]bool{}
-	for _, q := range tokenize(query) {
-		if seen[q] || df[q] == 0 {
-			continue
-		}
-		seen[q] = true
-		idf := math.Log(1 + (n-float64(df[q])+0.5)/(float64(df[q])+0.5))
-		for i, tf := range docs {
-			if f := float64(tf[q]); f > 0 {
-				scores[i] += idf * f * (k1 + 1) / (f + k1*(1-b+b*lens[i]/avg))
-			}
-		}
-	}
-	return scores, nil
-}
-
-// tokenize lowercases and splits on non-alphanumerics ("sql_injection" → sql, injection).
-func tokenize(s string) []string {
-	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
+	return bm25.Score(query, docs)
 }
 
 // toolRAGKeep: names never hidden by the projection — the core set, the harness
