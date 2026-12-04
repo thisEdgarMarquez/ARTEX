@@ -36,7 +36,13 @@ const (
 
 	// subscriptionVersion is where subscription profiles live now that upstream
 	// owns 0024 (task_scope_egress), 0025 (company_scope_approved) and 0026
-	// (asset_intercept_domain_suffix).
+	// (asset_intercept_domain_suffix). Upstream has since also claimed 0028 and
+	// 0029 (see below); subscriptionVersion, subscriptionMigration and
+	// accountsMigration must NOT change — upgradeLegacySubscriptionMigration,
+	// upgradeForkNumbering and upgradeForkNumbering2 still key off these exact
+	// values to detect and finish their own (now historical) renumbering work on
+	// any database that has not passed through them yet. Subscription profiles
+	// itself keeps living at 0027 forever: upstream never claimed that number.
 	subscriptionVersion = 27
 	// Names under which fork databases recorded these files before the first
 	// renumber (24/25, when upstream had only taken 0024).
@@ -47,6 +53,21 @@ const (
 	// upstream also took 0025 and 0026.
 	forkIntermediateSubscriptionName = "0025_subscription_profiles.sql"
 	forkIntermediateAccountsName     = "0026_subscription_accounts.sql"
+
+	// Upstream claimed 0028 and 0029 too, for proxy_pool and users — the exact
+	// numbers subscription accounts and the fork's own intercept_pending_summary
+	// (unrelated to subscriptions; it just happened to land on 0029 next)
+	// already used. See upgradeForkNumbering3.
+	proxyPoolMigration                = "0028_proxy_pool.sql"
+	usersMigration                    = "0029_users.sql"
+	newAccountsVersion                = 30
+	newAccountsMigration              = "0030_subscription_accounts.sql"
+	interceptPendingSummaryVersion    = 31
+	interceptPendingSummaryMigration  = "0031_intercept_pending_summary.sql"
+	// forkInterceptPendingSummaryName is the name fork databases recorded this
+	// migration under before this renumber. accountsMigration (unchanged, still
+	// "0028_subscription_accounts.sql") doubles as the old name for accounts.
+	forkInterceptPendingSummaryName = "0029_intercept_pending_summary.sql"
 )
 
 // migrationsFS is the embedded migrations directory, rooted so file names are
@@ -140,6 +161,9 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	}
 	if err := upgradeForkNumbering2(ctx, conn, migrations); err != nil {
 		return fmt.Errorf("renumber fork subscription migrations again: %w", err)
+	}
+	if err := upgradeForkNumbering3(ctx, conn, migrations); err != nil {
+		return fmt.Errorf("renumber fork subscription accounts and intercept pending summary: %w", err)
 	}
 
 	type appliedRow struct{ name, checksum string }
@@ -361,8 +385,10 @@ func upgradeForkNumbering(ctx context.Context, conn *sql.Conn, migrations []migr
 	}
 	egress, ok1 := byVersion[24]
 	subscription, ok2 := byVersion[subscriptionVersion]
-	accounts, ok3 := byVersion[subscriptionVersion+1]
-	if !ok1 || !ok2 || !ok3 || egress.name != egressMigration || subscription.name != subscriptionMigration || accounts.name != accountsMigration {
+	// accountsMigration (0028) has since moved to newAccountsVersion (see
+	// upgradeForkNumbering3); its checksum, needed below, now lives there.
+	accounts, ok3 := byVersion[newAccountsVersion]
+	if !ok1 || !ok2 || !ok3 || egress.name != egressMigration || subscription.name != subscriptionMigration || accounts.name != newAccountsMigration {
 		return nil // manifest without the renumbered fork migrations
 	}
 
@@ -475,10 +501,15 @@ func upgradeForkNumbering2(ctx context.Context, conn *sql.Conn, migrations []mig
 	companyScope, ok1 := byVersion[25]
 	assetIntercept, ok2 := byVersion[26]
 	subscription, ok3 := byVersion[subscriptionVersion]
-	accounts, ok4 := byVersion[subscriptionVersion+1]
+	// accountsMigration (0028) has since moved to newAccountsVersion (see
+	// upgradeForkNumbering3); its checksum, needed below, now lives there. This
+	// function still lands the row at the literal version subscriptionVersion+1
+	// under the name accountsMigration — upgradeForkNumbering3 picks it up from
+	// exactly there.
+	accounts, ok4 := byVersion[newAccountsVersion]
 	if !ok1 || !ok2 || !ok3 || !ok4 ||
 		companyScope.name != companyScopeApprovedMigration || assetIntercept.name != assetInterceptDomainSuffixMigration ||
-		subscription.name != subscriptionMigration || accounts.name != accountsMigration {
+		subscription.name != subscriptionMigration || accounts.name != newAccountsMigration {
 		return nil // manifest without the renumbered fork migrations
 	}
 
@@ -559,7 +590,7 @@ func upgradeForkNumbering2(ctx context.Context, conn *sql.Conn, migrations []mig
 		return nil
 	}
 	if len(got) == 26 {
-		if err := move(26, subscriptionVersion+1, forkIntermediateAccountsName, accounts.name, accounts.checksum); err != nil {
+		if err := move(26, subscriptionVersion+1, forkIntermediateAccountsName, accountsMigration, accounts.checksum); err != nil {
 			return err
 		}
 	}
@@ -571,6 +602,138 @@ func upgradeForkNumbering2(ctx context.Context, conn *sql.Conn, migrations []mig
 	}
 	if err := apply(assetIntercept); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// Upstream claimed 0028 and 0029 too, for proxy_pool and users — the exact
+// numbers the fork's subscription accounts and its own (subscription-unrelated)
+// intercept_pending_summary migration already used. Subscription profiles at
+// 0027 is untouched: upstream never claimed that number, so a database there
+// needs no change for it. Fork databases with subscription accounts applied at
+// 0028 move it to 0030 (its own intercept_pending_summary, if also applied, at
+// 0029 moves to 0031 first, to avoid the primary key clash), and upstream's
+// 0028 (proxy_pool) and 0029 (users) — which the fork never had — are applied
+// and recorded, all in one transaction. Any deviation from the exact published
+// history is an error and nothing is changed.
+func upgradeForkNumbering3(ctx context.Context, conn *sql.Conn, migrations []migration) error {
+	var name string
+	err := conn.QueryRowContext(ctx, `SELECT COALESCE(name,'') FROM schema_migrations WHERE version=$1`, subscriptionVersion+1).Scan(&name)
+	if err == sql.ErrNoRows || (err == nil && name != accountsMigration) {
+		return nil // fresh, upstream-only, never reached accounts, or already renumbered
+	}
+	if err != nil {
+		return fmt.Errorf("read version %d: %w", subscriptionVersion+1, err)
+	}
+	byVersion := make(map[int]migration, len(migrations))
+	for _, m := range migrations {
+		byVersion[m.version] = m
+	}
+	proxyPool, ok1 := byVersion[subscriptionVersion+1]
+	users, ok2 := byVersion[subscriptionVersion+2]
+	newAccounts, ok3 := byVersion[newAccountsVersion]
+	ips, ok4 := byVersion[interceptPendingSummaryVersion]
+	if !ok1 || !ok2 || !ok3 || !ok4 ||
+		proxyPool.name != proxyPoolMigration || users.name != usersMigration ||
+		newAccounts.name != newAccountsMigration || ips.name != interceptPendingSummaryMigration {
+		return nil // manifest without the renumbered fork migrations
+	}
+
+	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	type row struct {
+		version        int
+		name, checksum string
+	}
+	var got []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.version, &r.name, &r.checksum); err != nil {
+			rows.Close()
+			return fmt.Errorf("read applied migrations: %w", err)
+		}
+		got = append(got, r)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read applied migrations: %w", err)
+	}
+	if len(got) != subscriptionVersion+1 && len(got) != subscriptionVersion+2 {
+		return fmt.Errorf("expected applied versions 1 through %d or %d in order, found %d rows", subscriptionVersion+1, subscriptionVersion+2, len(got))
+	}
+	for i, r := range got {
+		if r.version != i+1 {
+			return fmt.Errorf("expected applied versions 1 through %d in order, found gap or extra at version %d", len(got), r.version)
+		}
+		var wantName, wantSum string
+		switch r.version {
+		case subscriptionVersion + 1:
+			wantName, wantSum = accountsMigration, newAccounts.checksum
+		case subscriptionVersion + 2:
+			wantName, wantSum = forkInterceptPendingSummaryName, ips.checksum
+		default:
+			m, ok := byVersion[r.version]
+			if !ok {
+				return fmt.Errorf("applied version %04d is missing from this binary", r.version)
+			}
+			wantName, wantSum = m.name, m.checksum
+		}
+		if r.name != wantName {
+			return fmt.Errorf("applied version %04d: database records %s, expected %s", r.version, r.name, wantName)
+		}
+		if r.checksum != wantSum {
+			return fmt.Errorf("applied version %04d (%s): checksum differs from this binary (database %s, file %s)", r.version, r.name, r.checksum, wantSum)
+		}
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	move := func(from, to int, oldName, newName, checksum string) error {
+		res, err := tx.ExecContext(ctx, `UPDATE schema_migrations SET version=$1, name=$2 WHERE version=$3 AND name=$4 AND checksum=$5`, to, newName, from, oldName, checksum)
+		if err != nil {
+			return fmt.Errorf("move version %d to %d: %w", from, to, err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("move version %d to %d: expected one row, got %d (%v)", from, to, n, err)
+		}
+		return nil
+	}
+	apply := func(m migration) error {
+		// No args lets pgx execute the migration's multiple SQL statements.
+		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+			return fmt.Errorf("apply %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, checksum) VALUES ($1, $2, $3)`, m.version, m.name, m.checksum); err != nil {
+			return fmt.Errorf("record %s: %w", m.name, err)
+		}
+		return nil
+	}
+	hasIPS := len(got) == subscriptionVersion+2
+	if hasIPS {
+		if err := move(subscriptionVersion+2, interceptPendingSummaryVersion, forkInterceptPendingSummaryName, ips.name, ips.checksum); err != nil {
+			return err
+		}
+	}
+	if err := move(subscriptionVersion+1, newAccountsVersion, accountsMigration, newAccounts.name, newAccounts.checksum); err != nil {
+		return err
+	}
+	if err := apply(proxyPool); err != nil {
+		return err
+	}
+	if err := apply(users); err != nil {
+		return err
+	}
+	if !hasIPS {
+		if err := apply(ips); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

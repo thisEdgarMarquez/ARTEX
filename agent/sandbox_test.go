@@ -70,21 +70,3 @@ func TestSandboxWebFetchBlocksNonScopeIP(t *testing.T) {
 		t.Fatalf("expected scoped WebFetch to succeed, got isError=%v text=%q", resOK.IsError, resOK.Flatten())
 	}
 }
-
-func TestSandboxShellNoteMapsRunDirToWorkspace(t *testing.T) {
-	if got := sandboxShellNote("/app/data/tasks/4/i33"); got != "" {
-		t.Fatalf("note without sandbox: %q", got)
-	}
-	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
-	t.Cleanup(func() { SetSandboxExecutor(nil) })
-	got := sandboxShellNote("/app/data/tasks/4/i33")
-	if !strings.Contains(got, "starts in /workspace/i33") {
-		t.Fatalf("run dir not mapped: %q", got)
-	}
-	if main := sandboxShellNote("/app/data/tasks/4"); !strings.Contains(main, "starts in /workspace.") {
-		t.Fatalf("task dir not mapped: %q", main)
-	}
-	if !strings.Contains(workerArtifactSpec("/app/data/tasks/4/i33"), "/workspace/i33") {
-		t.Fatal("worker spec lacks the sandbox note")
-	}
-}

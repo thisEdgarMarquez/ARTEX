@@ -46,8 +46,8 @@ func TestEmbeddedMigrationVersionsThroughSubscriptionAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) < 28 {
-		t.Fatalf("got %d embedded migrations, want at least 28", len(migrations))
+	if len(migrations) < 31 {
+		t.Fatalf("got %d embedded migrations, want at least 31", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.version != i+1 {
@@ -66,8 +66,17 @@ func TestEmbeddedMigrationVersionsThroughSubscriptionAccounts(t *testing.T) {
 	if migrations[26].name != subscriptionMigration {
 		t.Fatalf("migration 27 is %s", migrations[26].name)
 	}
-	if migrations[27].name != accountsMigration {
-		t.Fatalf("last migration is %s", migrations[27].name)
+	if migrations[27].name != proxyPoolMigration {
+		t.Fatalf("migration 28 is %s", migrations[27].name)
+	}
+	if migrations[28].name != usersMigration {
+		t.Fatalf("migration 29 is %s", migrations[28].name)
+	}
+	if migrations[29].name != newAccountsMigration {
+		t.Fatalf("migration 30 is %s", migrations[29].name)
+	}
+	if migrations[30].name != interceptPendingSummaryMigration {
+		t.Fatalf("migration 31 is %s", migrations[30].name)
 	}
 	// Fork releases already applied these bytes at version 16, 18, 25 or 26.
 	const publishedSubscriptionChecksum = "6bd28a28335d3fd71629f598d231fff73e4e7fab28349383fe08f0f29bd3c834"
@@ -158,7 +167,7 @@ func readApplied(t *testing.T, d *DB) []appliedMigration {
 // embedded migration is recorded with the SHA-256 of its file.
 func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	t.Helper()
-	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals", "planner_progress"} {
+	for _, table := range []string{"llm_records", "llm_usage", "llm_context", "traffic_tamper_hooks", "traffic_tamper_hook_versions", "chat_bridges", "chat_bridge_chats", "chat_bridge_approvals", "planner_progress", "users", "user_identities", "user_sessions"} {
 		var exists bool
 		if err := d.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
 			t.Fatal(err)
@@ -831,7 +840,7 @@ func forkNumberedFS(t *testing.T, withAccounts bool) fstest.MapFS {
 	}
 	out[forkOldSubscriptionName] = &fstest.MapFile{Data: read(subscriptionMigration)}
 	if withAccounts {
-		out[forkOldAccountsName] = &fstest.MapFile{Data: read(accountsMigration)}
+		out[forkOldAccountsName] = &fstest.MapFile{Data: read(newAccountsMigration)}
 	}
 	return out
 }
@@ -875,7 +884,7 @@ func TestOpenRenumbersForkSubscriptionMigrations(t *testing.T) {
 		t.Fatalf("Open upgrade: %v", err)
 	}
 	after := assertEmbeddedApplied(t, d)
-	if !after[26].appliedAt.Equal(before[23].appliedAt) || !after[27].appliedAt.Equal(before[24].appliedAt) {
+	if !after[26].appliedAt.Equal(before[23].appliedAt) || !after[29].appliedAt.Equal(before[24].appliedAt) {
 		t.Errorf("moved rows lost their applied_at: %+v vs %+v", after[26:], before[23:])
 	}
 	var model string
@@ -1024,7 +1033,7 @@ func forkIntermediateFS(t *testing.T, withAccounts bool) fstest.MapFS {
 	}
 	out[forkIntermediateSubscriptionName] = &fstest.MapFile{Data: read(subscriptionMigration)}
 	if withAccounts {
-		out[forkIntermediateAccountsName] = &fstest.MapFile{Data: read(accountsMigration)}
+		out[forkIntermediateAccountsName] = &fstest.MapFile{Data: read(newAccountsMigration)}
 	}
 	return out
 }
@@ -1068,7 +1077,7 @@ func TestOpenRenumbersForkSubscriptionMigrationsAgain(t *testing.T) {
 		t.Fatalf("Open upgrade: %v", err)
 	}
 	after := assertEmbeddedApplied(t, d)
-	if !after[26].appliedAt.Equal(before[24].appliedAt) || !after[27].appliedAt.Equal(before[25].appliedAt) {
+	if !after[26].appliedAt.Equal(before[24].appliedAt) || !after[29].appliedAt.Equal(before[25].appliedAt) {
 		t.Errorf("moved rows lost their applied_at: %+v vs %+v", after[26:], before[24:])
 	}
 	var model string
@@ -1187,6 +1196,210 @@ func TestForkRenumber2IsAtomic(t *testing.T) {
 	if d, err := openWithMigrations(dsn, broken); err == nil {
 		d.Close()
 		t.Fatal("Open accepted a failing upstream 0026")
+	}
+	after := readApplied(t, &DB{raw})
+	if len(after) != len(oldRows) {
+		t.Fatalf("rows changed: %+v -> %+v", oldRows, after)
+	}
+	for i := range oldRows {
+		if after[i] != oldRows[i] {
+			t.Errorf("row changed after rollback: %+v -> %+v", oldRows[i], after[i])
+		}
+	}
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open after rolled-back attempt: %v", err)
+	}
+	assertEmbeddedApplied(t, d)
+	d.Close()
+}
+
+// forkSecondNumberedFS reproduces the fork manifest left behind by
+// upgradeForkNumbering2: subscription profiles already at 0027 (untouched by
+// this round), subscription accounts at 0028, and, if withIPS, the fork's own
+// (subscription-unrelated) intercept_pending_summary at 0029 — upstream's
+// 0028 (proxy_pool) and 0029 (users) absent.
+func forkSecondNumberedFS(t *testing.T, withIPS bool) fstest.MapFS {
+	t.Helper()
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fstest.MapFS{}
+	read := func(name string) []byte {
+		c, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, m := range migrations {
+		if m.version < 28 {
+			out[m.name] = &fstest.MapFile{Data: read(m.name)}
+		}
+	}
+	out[accountsMigration] = &fstest.MapFile{Data: read(newAccountsMigration)}
+	if withIPS {
+		out[forkInterceptPendingSummaryName] = &fstest.MapFile{Data: read(interceptPendingSummaryMigration)}
+	}
+	return out
+}
+
+func openForkSecondNumbered(t *testing.T, suffix string, withIPS bool) (string, []appliedMigration) {
+	t.Helper()
+	dsn := scratchDSN(t, suffix)
+	d, err := openWithMigrations(dsn, forkSecondNumberedFS(t, withIPS))
+	if err != nil {
+		t.Fatalf("Open fork-second-numbered database: %v", err)
+	}
+	defer d.Close()
+	rows := readApplied(t, d)
+	want := 28
+	if withIPS {
+		want = 29
+	}
+	if len(rows) != want || rows[27].name != accountsMigration {
+		t.Fatalf("fork-second-numbered rows = %+v", rows)
+	}
+	return dsn, rows
+}
+
+func TestOpenRenumbersForkAccountsAndPendingSummary(t *testing.T) {
+	dsn, before := openForkSecondNumbered(t, "fork_renumber3", true)
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO llm_profiles(name, format, model) VALUES ('fork Claude', 'claude-code', 'sonnet')`); err != nil {
+		t.Fatal(err)
+	}
+	var accounts int
+	if err := raw.QueryRow(`SELECT count(*) FROM subscription_accounts`).Scan(&accounts); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open upgrade: %v", err)
+	}
+	after := assertEmbeddedApplied(t, d)
+	if !after[29].appliedAt.Equal(before[27].appliedAt) || !after[30].appliedAt.Equal(before[28].appliedAt) {
+		t.Errorf("moved rows lost their applied_at: %+v vs %+v", after[29:], before[27:])
+	}
+	var model string
+	if err := d.QueryRow(`SELECT model FROM llm_profiles WHERE name='fork Claude'`).Scan(&model); err != nil || model != "sonnet" {
+		t.Errorf("llm_profiles data lost: %q %v", model, err)
+	}
+	var got int
+	if err := d.QueryRow(`SELECT count(*) FROM subscription_accounts`).Scan(&got); err != nil || got != accounts {
+		t.Errorf("subscription_accounts rows = %d (%v), want %d", got, err, accounts)
+	}
+	// Upstream's real 0028/0029 migrations landed under their own numbers.
+	var proxyPoolExists bool
+	if err := d.QueryRow(`SELECT to_regclass('proxy_pool') IS NOT NULL`).Scan(&proxyPoolExists); err != nil || !proxyPoolExists {
+		t.Errorf("proxy_pool table missing after upgrade: %v", err)
+	}
+	var seeded bool
+	if err := d.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE lower(username) = 'artex')`).Scan(&seeded); err != nil || !seeded {
+		t.Errorf("users seed row missing after upgrade: %v", err)
+	}
+	d.Close()
+	assertReopenIsNoop(t, dsn, after)
+}
+
+func TestOpenRenumbersForkAccountsOnly(t *testing.T) {
+	dsn, _ := openForkSecondNumbered(t, "fork_only28", false)
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatalf("Open upgrade: %v", err)
+	}
+	after := assertEmbeddedApplied(t, d)
+	d.Close()
+	assertReopenIsNoop(t, dsn, after)
+}
+
+func TestForkRenumber3RejectsTamperedRows(t *testing.T) {
+	for _, version := range []int{28, 29, 10} {
+		dsn, _ := openForkSecondNumbered(t, "fork3_tamper_"+strconv.Itoa(version), true)
+		raw, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`UPDATE schema_migrations SET checksum='tampered' WHERE version=$1`, version); err != nil {
+			t.Fatal(err)
+		}
+		before := readApplied(t, &DB{raw})
+		if d, err := Open(dsn); err == nil {
+			d.Close()
+			t.Fatalf("version %d: Open accepted a tampered checksum", version)
+		} else if !strings.Contains(err.Error(), "checksum") {
+			t.Fatalf("version %d: want checksum error, got %v", version, err)
+		}
+		after := readApplied(t, &DB{raw})
+		if len(after) != len(before) {
+			t.Fatalf("version %d: rows changed: %+v -> %+v", version, before, after)
+		}
+		for i := range before {
+			if after[i] != before[i] {
+				t.Errorf("version %d: row changed: %+v -> %+v", version, before[i], after[i])
+			}
+		}
+		for _, r := range after {
+			if r.name == proxyPoolMigration || r.name == usersMigration {
+				t.Errorf("version %d: upstream 0028/0029 was recorded despite the error", version)
+			}
+		}
+		raw.Close()
+	}
+}
+
+func TestForkRenumber3RejectsExtraRow(t *testing.T) {
+	dsn, _ := openForkSecondNumbered(t, "fork3_extra", true)
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`INSERT INTO schema_migrations(version, name, checksum) VALUES (30, 'x.sql', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := Open(dsn); err == nil {
+		d.Close()
+		t.Fatal("Open accepted an unexpected extra row")
+	}
+	if rows := readApplied(t, &DB{raw}); len(rows) != 30 || rows[28].name != forkInterceptPendingSummaryName {
+		t.Errorf("rows changed: %+v", rows)
+	}
+}
+
+func TestForkRenumber3IsAtomic(t *testing.T) {
+	dsn, _ := openForkSecondNumbered(t, "fork3_atomic", true)
+	raw, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	oldRows := readApplied(t, &DB{raw})
+
+	migrations, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := fstest.MapFS{}
+	for _, m := range migrations {
+		content, err := fs.ReadFile(migrationsFS(), m.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.name == usersMigration {
+			content = []byte("SELECT 1/0;")
+		}
+		broken[m.name] = &fstest.MapFile{Data: content}
+	}
+	if d, err := openWithMigrations(dsn, broken); err == nil {
+		d.Close()
+		t.Fatal("Open accepted a failing upstream 0029")
 	}
 	after := readApplied(t, &DB{raw})
 	if len(after) != len(oldRows) {

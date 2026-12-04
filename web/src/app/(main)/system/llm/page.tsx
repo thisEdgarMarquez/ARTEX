@@ -38,11 +38,18 @@ import {
   openAICompatiblePresetSelected,
 } from "@/lib/openai-compatible";
 import { setVisibleInterval } from "@/lib/polling";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride, SubscriptionAccount } from "@/lib/types";
+import type { LLMPoolMember, LLMPoolStatus, LLMProfile, SubscriptionAccount } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { ClaudeAccountsPanel, DEFAULT_ACCOUNT } from "./_components/claude-accounts";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
+import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
+import {
+  createProfileSheetState,
+  type ProfileForm,
+  type ProfileFormat,
+  profileSheetReducer,
+} from "./_state/profile-sheet.reducer";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -77,16 +84,6 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
   ),
   ollama: t("Only selectable for the openai format. Ollama's field name is fixed as max_tokens."),
 };
-// LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
-// keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-type ProfileFormat =
-  | "anthropic"
-  | "openai"
-  | "openai-responses"
-  | "ollama"
-  | "bedrock-gateway"
-  | "chatgpt-plan"
-  | "claude-code";
 type SubscriptionFormat = "chatgpt-plan" | "claude-code";
 type LoginState = "connected" | "disconnected" | "unknown";
 const isSubscriptionFormat = (format: string): format is SubscriptionFormat =>
@@ -370,6 +367,48 @@ function PoolSheet({
 // Model profile drawer (create / edit share the same form)
 // ─────────────────────────────────────────────────────────────────────────────
 
+function profileFormOf(profile: LLMProfile | null): ProfileForm {
+  return {
+    name: profile?.name ?? "",
+    format:
+      profile?.format === "openai" ||
+      profile?.format === "openai-responses" ||
+      profile?.format === "ollama" ||
+      profile?.format === "bedrock-gateway" ||
+      profile?.format === "chatgpt-plan" ||
+      profile?.format === "claude-code"
+        ? profile.format
+        : "anthropic",
+    // UI-only preset, never stored: re-derived from the saved base URL when a profile reopens.
+    compatPreset: openAICompatiblePresetSelected(profile?.format, profile?.base_url),
+    model: profile?.model ?? "",
+    baseUrl: profile?.base_url ?? "",
+    proxy: profile?.proxy ?? "",
+    apiKey: "",
+    rps: String(profile?.rate_per_second ?? 0),
+    rpm: String(profile?.rate_per_minute ?? 0),
+    cw: String(profile?.context_window_k ?? 0),
+    prices: {
+      input: String(profile?.price_input_per_m ?? 0),
+      output: String(profile?.price_output_per_m ?? 0),
+      cacheRead: String(profile?.price_cache_read_per_m ?? 0),
+      cacheWrite: String(profile?.price_cache_write_per_m ?? 0),
+    },
+    thinkingType: fromStore(profile?.thinking_type),
+    effort: fromStore(profile?.reasoning_effort),
+    priority: String(profile?.priority ?? 0),
+    poolExclude: profile?.pool_exclude ?? false,
+    streaming: profile?.streaming ?? true,
+    maxTokens: String(profile?.max_tokens ?? 0),
+    maxTokensField: fromStore(profile?.max_tokens_field),
+    sessionHeaderKey: profile?.session_header_key ?? "",
+    userAgent: profile?.user_agent ?? "",
+    customHeaders: "",
+    clearCustomHeaders: false,
+    retry: profile?.retry ?? ZERO_OVERRIDE,
+  };
+}
+
 function ProfileSheet({
   profile,
   open,
@@ -384,17 +423,44 @@ function ProfileSheet({
   onAuthChanged: () => void;
 }) {
   const isNew = !profile;
-  const [name, setName] = React.useState("");
-  const [format, setFormat] = React.useState<ProfileFormat>("anthropic");
-  // The "Custom OpenAI-compatible" preset. UI-only: it selects the openai
-  // format and the expected base-URL shape, and is never stored, so it is
-  // re-derived from the saved base URL when a profile reopens.
-  const [compatPreset, setCompatPreset] = React.useState(false);
-  const [model, setModel] = React.useState("");
-  const [baseUrl, setBaseUrl] = React.useState("");
-  const [proxy, setProxy] = React.useState("");
-  const [apiKey, setApiKey] = React.useState("");
-  const [keyHint, setKeyHint] = React.useState("");
+  const [state, dispatch] = React.useReducer(profileSheetReducer, null, () =>
+    createProfileSheetState(profileFormOf(null), ""),
+  );
+  const { form, keyHint } = state;
+  const {
+    name,
+    format,
+    compatPreset,
+    model,
+    baseUrl,
+    proxy,
+    apiKey,
+    rps,
+    rpm,
+    cw,
+    prices,
+    thinkingType,
+    effort,
+    priority,
+    poolExclude,
+    streaming,
+    maxTokens,
+    maxTokensField,
+    sessionHeaderKey,
+    userAgent,
+    customHeaders,
+    clearCustomHeaders,
+    retry,
+  } = form;
+  const { items: models, open: modelsOpen, query: modelQuery } = state.models;
+  const testing = state.requests.test.pending;
+  const saving = state.requests.save.pending;
+  const loadingModels = state.requests.models.pending;
+  const setField = (patch: Partial<Omit<ProfileForm, "customHeaders" | "clearCustomHeaders">>) =>
+    dispatch({ type: "formFieldChanged", patch });
+  // The reducer's model picker (items/open/query) is shared with the non-subscription load-models
+  // flow; model_labels/model_notes are a subscription-only extra the reducer does not carry, so they
+  // stay in their own state, cleared in lockstep every time the picker itself is cleared/closed.
   const [loginState, setLoginState] = React.useState<LoginState>("unknown");
   const [loginBusy, setLoginBusy] = React.useState(false);
   // claude-code only: DEFAULT_ACCOUNT or the string id of a subscription account.
@@ -402,30 +468,8 @@ function ProfileSheet({
   const [claudeAccounts, setClaudeAccounts] = React.useState<SubscriptionAccount[]>([]);
   const accountNum = accountId === DEFAULT_ACCOUNT ? null : Number(accountId);
   const accountCmd = claudeAccounts.find((a) => a.id === accountNum)?.login_command;
-  const [rps, setRps] = React.useState("0");
-  const [rpm, setRpm] = React.useState("0");
-  const [cw, setCw] = React.useState("0"); // context window (K tokens); 0 = default 200K
-  const [prices, setPrices] = React.useState({ input: "0", output: "0", cacheRead: "0", cacheWrite: "0" }); // EUR per 1M tokens; 0 = unset
-  const [thinkingType, setThinkingType] = React.useState(NONE);
-  const [effort, setEffort] = React.useState(NONE);
-  const [priority, setPriority] = React.useState("0"); // pool order; higher = tried earlier
-  const [poolExclude, setPoolExclude] = React.useState(false);
-  const [streaming, setStreaming] = React.useState(true); // true = streaming (default); false = non-streaming
-  const [maxTokens, setMaxTokens] = React.useState("0"); // per-reply output cap; 0 = not sent
-  const [maxTokensField, setMaxTokensField] = React.useState(NONE); // which field name carries the cap; NONE = max_tokens
-  const [sessionHeaderKey, setSessionHeaderKey] = React.useState(""); // custom session header name; empty = not sent
-  const [userAgent, setUserAgent] = React.useState(""); // custom User-Agent; empty = keep the default UA
-  const [customHeaders, setCustomHeaders] = React.useState("");
-  const [clearCustomHeaders, setClearCustomHeaders] = React.useState(false);
-  const [retry, setRetry] = React.useState<LLMRetryOverride>(ZERO_OVERRIDE); // retry override for this profile; all 0 = follow the global
-  const [testing, setTesting] = React.useState(false);
-  const [saving, setSaving] = React.useState(false);
-  const [models, setModels] = React.useState<string[]>([]);
   const [modelLabels, setModelLabels] = React.useState<Record<string, string>>({});
   const [modelNotes, setModelNotes] = React.useState<Record<string, string>>({});
-  const [loadingModels, setLoadingModels] = React.useState(false);
-  const [modelsOpen, setModelsOpen] = React.useState(false);
-  const [modelQuery, setModelQuery] = React.useState(""); // filter text for the loaded model list; reset on open/close
   const modelRequest = React.useRef(0);
   const chatgptAuthTab = React.useRef<Window | null>(null);
   const authChangedRef = React.useRef(onAuthChanged);
@@ -433,56 +477,25 @@ function ProfileSheet({
     authChangedRef.current = onAuthChanged;
   }, [onAuthChanged]);
 
+  // Clears the model picker (items/open/query via the reducer) and the subscription-only
+  // labels/notes together — every place that used to reset the old models useState bundle.
+  const clearModels = React.useCallback(() => {
+    dispatch({ type: "modelsLoadStarted" });
+    dispatch({ type: "request/finished", key: "models" });
+    dispatch({ type: "modelsOpenChanged", open: false });
+    setModelLabels({});
+    setModelNotes({});
+  }, []);
+
   // Every time it opens, the form is re-filled from the passed-in profile (reset to defaults when creating). Closing and reopening
   // the drawer is a clean start, leaving no leftovers from the previous profile.
   React.useEffect(() => {
     if (!open) return;
     modelRequest.current += 1;
-    setName(profile?.name ?? "");
+    dispatch({ type: "opened", form: profileFormOf(profile), keyHint: profile?.api_key_hint ?? "" });
     setAccountId(profile?.subscription_account_id ? String(profile.subscription_account_id) : DEFAULT_ACCOUNT);
-    setFormat(
-      profile?.format === "openai" ||
-        profile?.format === "openai-responses" ||
-        profile?.format === "ollama" ||
-        profile?.format === "bedrock-gateway" ||
-        profile?.format === "chatgpt-plan" ||
-        profile?.format === "claude-code"
-        ? profile.format
-        : "anthropic",
-    );
-    setCompatPreset(openAICompatiblePresetSelected(profile?.format, profile?.base_url));
-    setModel(profile?.model ?? "");
-    setBaseUrl(profile?.base_url ?? "");
-    setProxy(profile?.proxy ?? "");
-    setRps(String(profile?.rate_per_second ?? 0));
-    setRpm(String(profile?.rate_per_minute ?? 0));
-    setCw(String(profile?.context_window_k ?? 0));
-    setPrices({
-      input: String(profile?.price_input_per_m ?? 0),
-      output: String(profile?.price_output_per_m ?? 0),
-      cacheRead: String(profile?.price_cache_read_per_m ?? 0),
-      cacheWrite: String(profile?.price_cache_write_per_m ?? 0),
-    });
-    setThinkingType(fromStore(profile?.thinking_type));
-    setEffort(fromStore(profile?.reasoning_effort));
-    setPriority(String(profile?.priority ?? 0));
-    setPoolExclude(profile?.pool_exclude ?? false);
-    setStreaming(profile?.streaming ?? true);
-    setMaxTokens(String(profile?.max_tokens ?? 0));
-    setMaxTokensField(fromStore(profile?.max_tokens_field));
-    setSessionHeaderKey(profile?.session_header_key ?? "");
-    setUserAgent(profile?.user_agent ?? "");
-    setCustomHeaders("");
-    setClearCustomHeaders(false);
-    setRetry(profile?.retry ?? ZERO_OVERRIDE);
-    setApiKey("");
-    setKeyHint(profile?.api_key_hint ?? "");
-    setModels([]);
     setModelLabels({});
     setModelNotes({});
-    setLoadingModels(false);
-    setModelsOpen(false);
-    setModelQuery("");
   }, [open, profile]);
 
   React.useEffect(() => {
@@ -499,11 +512,7 @@ function ProfileSheet({
           }
           if (result.state !== "connected") {
             modelRequest.current += 1;
-            setModels([]);
-            setModelLabels({});
-            setModelNotes({});
-            setLoadingModels(false);
-            setModelsOpen(false);
+            clearModels();
           }
         }
       })
@@ -511,17 +520,13 @@ function ProfileSheet({
         if (current) {
           setLoginState("unknown");
           modelRequest.current += 1;
-          setModels([]);
-          setModelLabels({});
-          setModelNotes({});
-          setLoadingModels(false);
-          setModelsOpen(false);
+          clearModels();
         }
       });
     return () => {
       current = false;
     };
-  }, [open, format, accountNum]);
+  }, [open, format, accountNum, clearModels]);
 
   React.useEffect(() => {
     if (!open || format !== "claude-code") return;
@@ -543,12 +548,7 @@ function ProfileSheet({
     if (!isSubscriptionFormat(format)) return;
     modelRequest.current += 1;
     setLoginState("unknown");
-    setModels([]);
-    setModelLabels({});
-    setModelNotes({});
-    setLoadingModels(false);
-    setModelsOpen(false);
-    setModelQuery("");
+    clearModels();
     let refreshedState: LoginState = "unknown";
     try {
       const result =
@@ -607,10 +607,7 @@ function ProfileSheet({
         if (!active) return;
         if (result.state !== loginState) {
           modelRequest.current += 1;
-          setModels([]);
-          setModelLabels({});
-          setModelNotes({});
-          setModelsOpen(false);
+          clearModels();
           setLoginState(result.state);
           authChangedRef.current();
         }
@@ -631,7 +628,7 @@ function ProfileSheet({
       window.removeEventListener("focus", recheckAfterReturn);
       document.removeEventListener("visibilitychange", recheckAfterReturn);
     };
-  }, [open, format, loginBusy, loginState]);
+  }, [open, format, loginBusy, loginState, clearModels]);
 
   async function disconnectChatGPT() {
     if (loginBusy) return;
@@ -662,22 +659,19 @@ function ProfileSheet({
   async function loadModels() {
     if (loadingModels || (isSubscriptionFormat(format) && loginState !== "connected")) return;
     const requestID = ++modelRequest.current;
-    setLoadingModels(true);
-    setModels([]);
+    dispatch({ type: "modelsLoadStarted" });
     setModelLabels({});
     setModelNotes({});
-    setModelQuery("");
     try {
       const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId, accountNum);
       if (requestID !== modelRequest.current) return;
       if (r.ok && r.models && r.models.length > 0) {
-        setModels(r.models);
+        dispatch({ type: "modelsLoaded", models: r.models });
         setModelLabels((r as typeof r & { model_labels?: Record<string, string> }).model_labels ?? {});
         setModelNotes((r as typeof r & { model_notes?: Record<string, string> }).model_notes ?? {});
-        setModelsOpen(true);
         toast.success(t("Loaded {count} models", { count: r.models.length }));
       } else if (format === "claude-code") {
-        setModelsOpen(true);
+        dispatch({ type: "modelsOpenChanged", open: true });
         toast.warning(t("Could not load Claude models. Showing common aliases; availability depends on your account."));
       } else {
         toast.error(t("Failed to load models: {error}", { error: r.error ?? t("no models returned") }));
@@ -685,19 +679,19 @@ function ProfileSheet({
     } catch (e) {
       if (requestID !== modelRequest.current) return;
       if (format === "claude-code") {
-        setModelsOpen(true);
+        dispatch({ type: "modelsOpenChanged", open: true });
         toast.warning(t("Could not load Claude models. Showing common aliases; availability depends on your account."));
       } else {
         toast.error(t("Error loading models: {error}", { error: (e as Error).message }));
       }
     } finally {
-      if (requestID === modelRequest.current) setLoadingModels(false);
+      if (requestID === modelRequest.current) dispatch({ type: "request/finished", key: "models" });
     }
   }
 
   async function testConnection() {
     if (testing) return;
-    setTesting(true);
+    dispatch({ type: "request/started", key: "test" });
     try {
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
       // not when a task is already running. Pass the profile id: with the Key input left empty, the stored Key is used.
@@ -729,7 +723,7 @@ function ProfileSheet({
     } catch (e) {
       toast.error(t("Test error: {error}", { error: (e as Error).message }));
     } finally {
-      setTesting(false);
+      dispatch({ type: "request/finished", key: "test" });
     }
   }
 
@@ -743,7 +737,7 @@ function ProfileSheet({
       return;
     }
     if (saving) return;
-    setSaving(true);
+    dispatch({ type: "request/started", key: "save" });
     try {
       const { id } = await api.saveLLMProfile({
         ...(profile ? { id: Number(profile.id) } : {}),
@@ -787,7 +781,7 @@ function ProfileSheet({
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     } finally {
-      setSaving(false);
+      dispatch({ type: "request/finished", key: "save" });
     }
   }
 
@@ -841,7 +835,7 @@ function ProfileSheet({
                 id="p-name"
                 placeholder={t("e.g. OpenAI production")}
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => setField({ name: e.target.value })}
               />
             </div>
             <div className="grid gap-2">
@@ -853,18 +847,15 @@ function ProfileSheet({
                   // remembered only for the placeholder and the hint below.
                   const preset = v === OPENAI_COMPATIBLE_PRESET;
                   const next = preset ? "openai" : (v as ProfileFormat);
-                  setCompatPreset(preset);
-                  setFormat(next);
+                  setField({
+                    compatPreset: preset,
+                    format: next,
+                    ...(next === "chatgpt-plan" ? { model: "gpt-6.1-sol" } : {}),
+                    ...(next === "claude-code" ? { model: "sonnet" } : {}),
+                  });
                   setLoginState("unknown");
                   modelRequest.current += 1;
-                  setModels([]);
-                  setModelLabels({});
-                  setModelNotes({});
-                  setLoadingModels(false);
-                  setModelsOpen(false);
-                  setModelQuery("");
-                  if (next === "chatgpt-plan") setModel("gpt-6.1-sol");
-                  if (next === "claude-code") setModel("sonnet");
+                  clearModels();
                 }}
               >
                 <SelectTrigger>
@@ -892,18 +883,11 @@ function ProfileSheet({
                 className="font-mono"
                 placeholder={MODEL_PLACEHOLDERS[format] ?? "claude-opus-4-8"}
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
+                onChange={(e) => setField({ model: e.target.value })}
               />
               {/* modal: this Popover's content is portaled to <body>, outside the Sheet's scroll lock,
                   so without modal the list renders but cannot scroll. modal lets it hold the topmost scroll lock itself. */}
-              <Popover
-                open={modelsOpen}
-                onOpenChange={(o) => {
-                  setModelsOpen(o);
-                  if (!o) setModelQuery("");
-                }}
-                modal
-              >
+              <Popover open={modelsOpen} onOpenChange={(o) => dispatch({ type: "modelsOpenChanged", open: o })} modal>
                 <PopoverTrigger asChild>
                   <Button
                     type="button"
@@ -941,7 +925,7 @@ function ProfileSheet({
                         className="h-8 border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
                         placeholder={t("Search {count} models…", { count: availableModels.length })}
                         value={modelQuery}
-                        onChange={(e) => setModelQuery(e.target.value)}
+                        onChange={(e) => dispatch({ type: "modelQueryChanged", query: e.target.value })}
                         spellCheck={false}
                         aria-label={t("Search models")}
                       />
@@ -956,11 +940,8 @@ function ProfileSheet({
                           <button
                             key={m}
                             type="button"
-                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
-                            onClick={() => {
-                              setModel(m);
-                              setModelsOpen(false);
-                            }}
+                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                            onClick={() => dispatch({ type: "modelPicked", model: m })}
                           >
                             {modelLabels[m] && modelLabels[m] !== m ? (
                               <>
@@ -1007,7 +988,7 @@ function ProfileSheet({
           {isSubscriptionFormat(format) && (
             <div className="grid gap-2">
               <Label htmlFor="p-subscription-effort">{t("Reasoning effort")}</Label>
-              <Select value={effort} onValueChange={setEffort}>
+              <Select value={effort} onValueChange={(v) => setField({ effort: v })}>
                 <SelectTrigger id="p-subscription-effort" className="w-48">
                   <SelectValue />
                 </SelectTrigger>
@@ -1129,7 +1110,7 @@ function ProfileSheet({
                 className="font-mono"
                 placeholder={basePlaceholder}
                 value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
+                onChange={(e) => setField({ baseUrl: e.target.value })}
               />
               {compatPreset && (
                 <p className="text-muted-foreground text-xs">
@@ -1149,10 +1130,7 @@ function ProfileSheet({
                 className="min-h-20 w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
                 placeholder="X-Example-Route: demo"
                 value={customHeaders}
-                onChange={(e) => {
-                  setCustomHeaders(e.target.value);
-                  setClearCustomHeaders(false);
-                }}
+                onChange={(e) => dispatch({ type: "customHeadersChanged", customHeaders: e.target.value })}
                 spellCheck={false}
               />
               <p className="text-muted-foreground text-xs">
@@ -1164,10 +1142,7 @@ function ProfileSheet({
                   <input
                     type="checkbox"
                     checked={clearCustomHeaders}
-                    onChange={(e) => {
-                      setClearCustomHeaders(e.target.checked);
-                      if (e.target.checked) setCustomHeaders("");
-                    }}
+                    onChange={(e) => dispatch({ type: "clearCustomHeadersChanged", clear: e.target.checked })}
                   />
                   Clear saved custom headers
                 </label>
@@ -1183,7 +1158,7 @@ function ProfileSheet({
                 className="font-mono"
                 placeholder="socks5://user:pass@127.0.0.1:1080 · http://127.0.0.1:8080"
                 value={proxy}
-                onChange={(e) => setProxy(e.target.value)}
+                onChange={(e) => setField({ proxy: e.target.value })}
               />
               <p className="text-muted-foreground text-xs">
                 {t(
@@ -1201,7 +1176,7 @@ function ProfileSheet({
                 className="font-mono"
                 placeholder={t("e.g. x-session-id (empty = not sent)")}
                 value={sessionHeaderKey}
-                onChange={(e) => setSessionHeaderKey(e.target.value)}
+                onChange={(e) => setField({ sessionHeaderKey: e.target.value })}
               />
               <p className="text-muted-foreground text-xs">
                 {rich(
@@ -1221,7 +1196,7 @@ function ProfileSheet({
                 className="font-mono"
                 placeholder={t("e.g. my-app/1.0 (empty = default UA)")}
                 value={userAgent}
-                onChange={(e) => setUserAgent(e.target.value)}
+                onChange={(e) => setField({ userAgent: e.target.value })}
               />
               <p className="text-muted-foreground text-xs">
                 {rich(
@@ -1241,7 +1216,7 @@ function ProfileSheet({
                 type="password"
                 placeholder={keyPlaceholder}
                 value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
+                onChange={(e) => setField({ apiKey: e.target.value })}
                 // A masked field with no autocomplete hint looks like this site's
                 // login password: password managers fill it and Save persists the
                 // wrong secret over the stored key. new-password keeps them out.
@@ -1257,13 +1232,13 @@ function ProfileSheet({
             {format !== "claude-code" && (
               <div className="grid gap-2">
                 <Label htmlFor="p-rps">{t("Rate limit per second")}</Label>
-                <Input id="p-rps" type="number" min={0} value={rps} onChange={(e) => setRps(e.target.value)} />
+                <Input id="p-rps" type="number" min={0} value={rps} onChange={(e) => setField({ rps: e.target.value })} />
               </div>
             )}
             {format !== "claude-code" && (
               <div className="grid gap-2">
                 <Label htmlFor="p-rpm">{t("Rate limit per minute")}</Label>
-                <Input id="p-rpm" type="number" min={0} value={rpm} onChange={(e) => setRpm(e.target.value)} />
+                <Input id="p-rpm" type="number" min={0} value={rpm} onChange={(e) => setField({ rpm: e.target.value })} />
               </div>
             )}
             <div className="grid gap-2">
@@ -1274,7 +1249,7 @@ function ProfileSheet({
                 min={0}
                 max={1000}
                 value={cw}
-                onChange={(e) => setCw(e.target.value)}
+                onChange={(e) => setField({ cw: e.target.value })}
                 placeholder="200"
               />
             </div>
@@ -1304,7 +1279,7 @@ function ProfileSheet({
                   min={0}
                   step="any"
                   value={prices[key]}
-                  onChange={(e) => setPrices((p) => ({ ...p, [key]: e.target.value }))}
+                  onChange={(e) => setField({ prices: { ...prices, [key]: e.target.value } })}
                 />
               </div>
             ))}
@@ -1330,7 +1305,7 @@ function ProfileSheet({
                 type="number"
                 className="w-24 shrink-0"
                 value={priority}
-                onChange={(e) => setPriority(e.target.value)}
+                onChange={(e) => setField({ priority: e.target.value })}
               />
             </div>
             <div className="flex items-center justify-between gap-4 border-t pt-3">
@@ -1342,7 +1317,11 @@ function ProfileSheet({
                   )}
                 </p>
               </div>
-              <Switch checked={poolExclude} onCheckedChange={setPoolExclude} aria-label={t("Excluded from pool")} />
+              <Switch
+                checked={poolExclude}
+                onCheckedChange={(v) => setField({ poolExclude: v })}
+                aria-label={t("Excluded from pool")}
+              />
             </div>
             {format !== "claude-code" && (
               <div className="flex items-center justify-between gap-4 border-t pt-3">
@@ -1354,7 +1333,11 @@ function ProfileSheet({
                     )}
                   </p>
                 </div>
-                <Switch checked={streaming} onCheckedChange={setStreaming} aria-label={t("Streaming output")} />
+                <Switch
+                  checked={streaming}
+                  onCheckedChange={(v) => setField({ streaming: v })}
+                  aria-label={t("Streaming output")}
+                />
               </div>
             )}
           </div>
@@ -1378,7 +1361,7 @@ function ProfileSheet({
                   min={0}
                   className="w-28 shrink-0"
                   value={maxTokens}
-                  onChange={(e) => setMaxTokens(e.target.value)}
+                  onChange={(e) => setField({ maxTokens: e.target.value })}
                   placeholder="0"
                 />
               </div>
@@ -1389,7 +1372,7 @@ function ProfileSheet({
                 </div>
                 <Select
                   value={format === "openai" ? maxTokensField : NONE}
-                  onValueChange={setMaxTokensField}
+                  onValueChange={(v) => setField({ maxTokensField: v })}
                   disabled={format !== "openai"}
                 >
                   <SelectTrigger className="w-56 shrink-0">
@@ -1418,7 +1401,7 @@ function ProfileSheet({
                     )}
                   </p>
                 </div>
-                <Select value={thinkingType} onValueChange={setThinkingType}>
+                <Select value={thinkingType} onValueChange={(v) => setField({ thinkingType: v })}>
                   <SelectTrigger className="w-32 shrink-0">
                     <SelectValue />
                   </SelectTrigger>
@@ -1440,7 +1423,7 @@ function ProfileSheet({
                     )}
                   </p>
                 </div>
-                <Select value={effort} onValueChange={setEffort}>
+                <Select value={effort} onValueChange={(v) => setField({ effort: v })}>
                   <SelectTrigger className="w-32 shrink-0">
                     <SelectValue />
                   </SelectTrigger>
@@ -1456,7 +1439,7 @@ function ProfileSheet({
             </div>
           )}
 
-          {!isSubscriptionFormat(format) && <ProfileRetryFields value={retry} onChange={setRetry} />}
+          {!isSubscriptionFormat(format) && <ProfileRetryFields value={retry} onChange={(r) => setField({ retry: r })} />}
         </div>
 
         <div className="flex gap-2 border-t px-4 py-3">
@@ -1479,26 +1462,26 @@ function ProfileSheet({
 
 export default function LLMPage() {
   const [tab, setTab] = useQueryState("tab", "profiles", ["profiles", "retry"]);
-  const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
-  const [pool, setPool] = React.useState<LLMPoolStatus | null>(null);
+  const [state, dispatch] = React.useReducer(llmPageReducer, initialLLMPageState);
+  const { profiles, pool } = state.data;
+  const { poolOpen } = state;
+  // The drawer's open flag and its content are stored separately (see LLMProfileEditor). editing = null means create.
+  const { open: editOpen, profile: editing } = state.editor;
+  const openEditor = React.useCallback((p: LLMProfile | null) => dispatch({ type: "editorOpened", profile: p }), []);
+  const setEditOpen = React.useCallback((open: boolean) => dispatch({ type: "editorOpenChanged", open }), []);
+  const setPoolOpen = React.useCallback((open: boolean) => dispatch({ type: "poolOpenChanged", open }), []);
+  // Subscription login state is not part of llmPageReducer (upstream's reducer has no notion of
+  // subscription formats): kept alongside it, same as every other subscription-only piece of state
+  // in this file.
   const [loginStates, setLoginStates] = React.useState<Record<SubscriptionFormat, LoginState>>({
     "chatgpt-plan": "unknown",
     "claude-code": "unknown",
   });
   const [accountStates, setAccountStates] = React.useState<Record<number, LoginState>>({});
-  const [poolOpen, setPoolOpen] = React.useState(false);
-  // The drawer's open flag and its content are stored separately: editing stays put on close, otherwise during the closing animation the title would flash
-  // from "Edit X" to "New". editing = null means create.
-  const [editOpen, setEditOpen] = React.useState(false);
-  const [editing, setEditing] = React.useState<LLMProfile | null>(null);
-  const openEditor = React.useCallback((p: LLMProfile | null) => {
-    setEditing(p);
-    setEditOpen(true);
-  }, []);
 
   const loadPool = React.useCallback(async () => {
     try {
-      setPool(await api.llmPool());
+      dispatch({ type: "poolLoaded", pool: await api.llmPool() });
     } catch {
       /* ignore */
     }
@@ -1525,7 +1508,7 @@ export default function LLMPage() {
 
   const load = React.useCallback(async () => {
     try {
-      setProfiles(await api.llmProfiles());
+      dispatch({ type: "profilesLoaded", profiles: await api.llmProfiles() });
     } catch {
       /* ignore */
     }
@@ -1536,6 +1519,8 @@ export default function LLMPage() {
     void load();
   }, [load]);
 
+  // A ChatGPT OAuth tab returning via redirect leaves ?chatgpt=connected|error on this page's URL;
+  // surface it once as a toast and strip it so a refresh does not repeat it.
   React.useEffect(() => {
     const url = new URL(window.location.href);
     const result = url.searchParams.get("chatgpt");
@@ -1751,3 +1736,4 @@ export default function LLMPage() {
     </div>
   );
 }
+
