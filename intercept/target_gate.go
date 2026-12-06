@@ -418,7 +418,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 					ct.cover = coverScopeAuto
 					pinned := newPin
 					uses = append(uses, func() { c.scopeAutoUsed(ct, pinned) })
-					continue
+					return TargetResult{}
 				}
 			}
 		}
@@ -444,10 +444,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 
 	// First every target that needs no lookup: a derived exemption, an IP
 	// literal or a range, and a name that nothing approved. A name is resolved
-	// only when a stored exemption on the target, an operator-approved grant or
-	// a pin on any port of the name names it; any other name is requested by
-	// name and never looked up here, so an agent cannot send data to a name
-	// server through the labels of a name.
+	// only when a stored exemption on the target, an operator-approved grant,
+	// a pin on any port of the name, or (opt-in) operator-approved task_scope
+	// names it; any other name is requested by name and never looked up here,
+	// so an agent cannot send data to a name server through the labels of a
+	// name.
 	var named []int
 	for n, ct := range checked {
 		if ct.Kind == TargetDomain && !ex.derived[db.TargetKey(ct.Host, ct.Port)] {
@@ -455,7 +456,15 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			if err != nil {
 				return c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read: "+err.Error())
 			}
-			if pinned || ex.stored[db.TargetKey(ct.Host, ct.Port)] || scopeGrantCover(grants, ct) {
+			scopeCovered := false
+			if !pinned && c.i.TargetScopeAutoApproveEnabled() && c.ref.TaskID > 0 {
+				// The domain/subdomain match task_scope uses needs no address,
+				// so this is decided before resolution, same as the other three
+				// checks; the IP-scope branch of ScopeApproved stays unreachable
+				// here (ips is nil) and is re-checked with real addresses below.
+				scopeCovered, _ = i.targets.ScopeApproved(c.ref.TaskID, ct.Host, nil)
+			}
+			if pinned || ex.stored[db.TargetKey(ct.Host, ct.Port)] || scopeGrantCover(grants, ct) || scopeCovered {
 				named = append(named, n)
 				continue
 			}
