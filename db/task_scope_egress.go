@@ -155,5 +155,18 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 			add(e.Kind, e.Value)
 		}
 	}
+	// The global egress allowlist (operator-registered tool-backend
+	// infrastructure, not pentest targets) is granted to every task, so the
+	// target gate never demands an approval for it either.
+	globalDoms, globalCIDRs, err := d.EnabledGlobalEgressEntries()
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range globalDoms {
+		add("domain", v)
+	}
+	for _, v := range globalCIDRs {
+		add("cidr", v)
+	}
 	return out, nil
 }

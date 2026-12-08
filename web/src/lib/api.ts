@@ -53,6 +53,7 @@ import type {
   FindingsPage,
   FindingTraffic,
   FindingTrafficDetail,
+  GlobalEgressEntry,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -1548,6 +1549,16 @@ export const api = {
   deleteAssetInterceptRule: (id: number) => del<{ deleted: number }>(`/asset-intercept/rules/${id}`),
   toggleAssetInterceptRule: (id: number, enabled: boolean) =>
     post<{ ok: boolean; enabled: boolean }>(`/asset-intercept/rules/${id}/toggle`, { enabled }),
+
+  // ---- global egress allowlist (tool-backend infra, reachable from every task) ----
+  egressAllowlist: () => get<{ entries: GlobalEgressEntry[] }>("/egress-allowlist").then((r) => arr(r.entries)),
+  createEgressAllowlistEntry: (entry: Pick<GlobalEgressEntry, "enabled" | "kind" | "value" | "note">) =>
+    post<GlobalEgressEntry>("/egress-allowlist", entry),
+  updateEgressAllowlistEntry: (id: number, entry: Pick<GlobalEgressEntry, "enabled" | "kind" | "value" | "note">) =>
+    put<GlobalEgressEntry>(`/egress-allowlist/${id}`, entry),
+  deleteEgressAllowlistEntry: (id: number) => del<{ deleted: number }>(`/egress-allowlist/${id}`),
+  toggleEgressAllowlistEntry: (id: number, enabled: boolean) =>
+    post<{ ok: boolean; enabled: boolean }>(`/egress-allowlist/${id}/toggle`, { enabled }),
 
   // ---- intercept pending (ask) ----
   interceptPending: () => get<{ pending: InterceptPending[] }>("/intercept/pending").then((r) => arr(r.pending)),

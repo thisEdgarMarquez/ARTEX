@@ -1166,6 +1166,14 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/asset-intercept/rules/{id}", perm.Authenticated, s.assetInterceptDeleteRule)
 	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Authenticated, s.assetInterceptToggleRule)
 
+	// global egress allowlist (operator tool-backend infrastructure, reachable
+	// from every task regardless of that task's own Task Scope)
+	s.handle(mux, "GET /api/egress-allowlist", perm.Authenticated, s.globalEgressAllowlistList)
+	s.handle(mux, "POST /api/egress-allowlist", perm.Authenticated, s.globalEgressAllowlistCreate)
+	s.handle(mux, "PUT /api/egress-allowlist/{id}", perm.Authenticated, s.globalEgressAllowlistUpdate)
+	s.handle(mux, "DELETE /api/egress-allowlist/{id}", perm.Authenticated, s.globalEgressAllowlistDelete)
+	s.handle(mux, "POST /api/egress-allowlist/{id}/toggle", perm.Authenticated, s.globalEgressAllowlistToggle)
+
 	s.handle(mux, "GET /api/intercept/pending", perm.Authenticated, s.interceptListPending)
 	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Authenticated, s.interceptGetOne)
 	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Authenticated, s.interceptDecide)

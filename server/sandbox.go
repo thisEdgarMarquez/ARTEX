@@ -198,6 +198,19 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	// The global egress allowlist (operator-registered tool-backend
+	// infrastructure, not pentest targets) is reachable from every task,
+	// independent of that task's own Task Scope.
+	if globalDoms, globalCIDRs, err := pg.EnabledGlobalEgressEntries(); err == nil {
+		for _, v := range globalDoms {
+			addDom(v)
+		}
+		for _, v := range globalCIDRs {
+			addCIDR(v)
+		}
+	} else {
+		errs = append(errs, fmt.Errorf("global_egress_allowlist: %w", err))
+	}
 	return info, errors.Join(errs...)
 }
 

@@ -1488,6 +1488,21 @@ export interface AssetInterceptRule {
   updated_at: string;
 }
 
+// Global egress allowlist: domains/CIDRs every task's sandboxed worker may
+// reach over HTTP, independent of that task's own Task Scope. For an
+// operator's own tool-backend infrastructure, not pentest targets.
+export type GlobalEgressKind = "domain" | "cidr";
+
+export interface GlobalEgressEntry {
+  id: number;
+  enabled: boolean;
+  kind: GlobalEgressKind;
+  value: string;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface InterceptPending {
   decision_source?: "rule" | "model" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
