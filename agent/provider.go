@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/chatgptplan"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/compaction"
@@ -36,6 +37,8 @@ import (
 
 // Config describes the LLM backend resolved from the environment.
 type Config struct {
+	// Zero Options preserves legacy behavior. Explicit options enable affinity.
+	llmpolicy.Options
 	Format  llm.Format
 	BaseURL string
 	APIKey  string
@@ -89,13 +92,10 @@ type Config struct {
 	// max_tokens outright with unsupported_parameter, while most compatible gateways
 	// accept only the former — so no auto-detection; the user picks per endpoint.
 	MaxTokensField string
-	// SessionHeaderKey, when non-empty, makes every LLM request carry a custom HTTP
-	// header named by this value, with the [current session's session id] as its value
-	// (chat session = conv-<id>, worker = exp<x>-worker-i<intent>, etc.; see
-	// WorkerSessionID). Used by gateways that do prompt caching / sticky routing keyed
-	// on a session-id header. Empty = don't send. The value is attached to the request
-	// context via transcript.WithSessionID and read by the RoundTripper, so even a
-	// shared provider emits different header values per session.
+	// SessionHeaderKey names the header used in custom mode; its value is the
+	// current logical session ID (or a recovered routing binding). Auto mode
+	// resolves endpoint defaults, and off sends no session header. A nonempty
+	// legacy key with zero Options keeps the original header transport.
 	SessionHeaderKey string
 	// UserAgent, when non-empty, overrides the User-Agent header on every outbound
 	// LLM request built from this config. Empty = don't set it, leaving the Go/Norma
@@ -467,7 +467,11 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		}
 		return NewClaudeCodeProvider(c.Model, c.ReasoningEffort, c.ClaudeConfigDir)
 	}
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, c.UserAgent)
+	sessionHeader := c.SessionHeaderKey
+	if c.Options != (llmpolicy.Options{}) {
+		sessionHeader = "" // Affinity owns the header only after explicit opt-in.
+	}
+	client, err := quotaAwareHTTPClient(c.Proxy, sessionHeader, c.UserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -538,7 +542,18 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.RatePerSecond > 0 || c.RatePerMinute > 0 {
 		lc.RateLimit = &llm.RateLimit{PerSecond: c.RatePerSecond, PerMinute: c.RatePerMinute}
 	}
-	return llm.NewProvider(lc)
+	if c.Options == (llmpolicy.Options{}) {
+		return llm.NewProvider(lc)
+	}
+	_, err = attachAffinity(client, &lc, c)
+	if err != nil {
+		return nil, err
+	}
+	inner, err := llm.NewProvider(lc)
+	if err != nil {
+		return nil, err
+	}
+	return &affinityProvider{inner: inner}, nil
 }
 
 // IsQuotaExhaustedMessage deliberately recognizes only explicit balance,
@@ -568,7 +583,7 @@ func IsQuotaExhaustedMessage(message string) bool {
 		return false
 	}
 	markers := []string{
-		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted",
+		"insufficient_quota", "quota_exceeded", "quota exceeded", "quota exhausted", "quota has been exhausted",
 		"exceeded your current quota", "billing_hard_limit_reached",
 		"billing hard limit", "billing_not_active", "credit balance", "insufficient credit",
 		"insufficient balance", "balance is too low", "payment required", "status 402",

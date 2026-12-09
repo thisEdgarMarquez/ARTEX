@@ -159,7 +159,6 @@ func sandboxCheckBrowserInput(ctx context.Context, toolName string, raw json.Raw
 	if err != nil {
 		return fmt.Errorf("invalid task egress policy: %w", err)
 	}
-	policy.TrustedIPv6Domains = info.TrustedIPv6Domains
 	urls := extractBrowserInputURLs(toolName, raw)
 	for _, u := range urls {
 		if err := policy.CheckURL(ctx, u); err != nil {

@@ -28,6 +28,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`status 429: subscription_sharing_usage_limit_exceeded`,
 		`claude_subscription_usage_limit_exceeded`,
 		`rate_limit: claude_subscription_usage_limit_exceeded`,
+		`Your daily usage quota has been exhausted.`,
 	}
 	for _, message := range positive {
 		if !IsQuotaExhaustedMessage(message) {
@@ -37,6 +38,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 
 	negative := []string{
 		`status 429: rate limit exceeded`,
+		`model_cooldown: all credentials for this model are cooling down`,
 		`RESOURCE_EXHAUSTED: rate limit exceeded`,
 		`too many requests per minute`,
 		`quota exceeded for quota metric GenerateRequestsPerMinutePerProjectPerBaseModel`,
