@@ -22,6 +22,19 @@ func TestGlobalEgressAllowlistCRUDAndNormalization(t *testing.T) {
 		t.Error("AddGlobalEgressEntry with invalid cidr: want error, got nil")
 	}
 
+	// A pasted full URL must collapse to its bare host (the jarvisapi incident:
+	// a stored "https://host" never matches the policy's host-only comparison).
+	urlEntry, err := d.AddGlobalEgressEntry("domain", "https://Jarvisfront-jtaxl.ondigitalocean.app/api?x=1", "", true)
+	if err != nil {
+		t.Fatalf("AddGlobalEgressEntry with a pasted URL: %v", err)
+	}
+	if urlEntry.Value != "jarvisfront-jtaxl.ondigitalocean.app" {
+		t.Errorf("value = %q, want bare host with scheme/path/query stripped", urlEntry.Value)
+	}
+	if err := d.DeleteGlobalEgressEntry(urlEntry.ID); err != nil {
+		t.Fatalf("DeleteGlobalEgressEntry(urlEntry): %v", err)
+	}
+
 	c, err := d.AddGlobalEgressEntry("cidr", "203.0.113.0/24", "oob server", true)
 	if err != nil {
 		t.Fatalf("AddGlobalEgressEntry cidr: %v", err)

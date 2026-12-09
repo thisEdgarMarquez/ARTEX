@@ -265,7 +265,9 @@ export default function EgressAllowlistPage() {
               hint={
                 form.kind === "cidr"
                   ? t("CIDR network, e.g. 203.0.113.0/24")
-                  : t("A domain already covers its subdomains, same as Task Scope")
+                  : t(
+                      "Bare host only, no scheme or path (e.g. api.example.com, not https://api.example.com/path). A domain already covers its subdomains, same as Task Scope",
+                    )
               }
             >
               <Input placeholder={placeholder} value={form.value} onChange={(e) => set({ value: e.target.value })} />

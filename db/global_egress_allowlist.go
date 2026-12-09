@@ -3,6 +3,7 @@ package db
 import (
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -72,6 +73,16 @@ func ValidGlobalEgressEntry(kind, value string) (string, string, error) {
 	switch kind {
 	case "domain":
 		value = strings.ToLower(value)
+		// A pasted full URL ("https://api.example.com/path") would otherwise be
+		// stored verbatim and never match the bare host the policy compares
+		// against (#jarvisapi incident): keep just the host.
+		if strings.Contains(value, "://") {
+			if u, err := url.Parse(value); err == nil && u.Hostname() != "" {
+				value = u.Hostname()
+			}
+		} else if i := strings.IndexAny(value, "/?#"); i >= 0 {
+			value = value[:i]
+		}
 		value = strings.TrimPrefix(value, "*.")
 		value = strings.TrimPrefix(value, ".")
 		if value == "" {
