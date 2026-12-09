@@ -1127,9 +1127,16 @@ var searchBackendEndpoints = map[string]string{
 
 // targetGateEndpoints lists the endpoints of the platform's own services, which
 // the target gate exempts from approval: every LLM gateway, the search backend
-// in use, and the proxies an agent may name on a command line (the recording
-// proxy, the global egress proxy, the search proxy and each profile's proxy).
-// It is read on every gated call, so the exemptions follow the configuration.
+// in use, the proxies an agent may name on a command line (the recording
+// proxy, the global egress proxy, the search proxy and each profile's proxy),
+// and every domain in the global egress allowlist (the operator's own
+// registered infrastructure, reachable from every task by definition -- the
+// same reasoning that already lets it skip Task Scope on the egress side; see
+// sandbox.EgressPolicy.TrustedIPv6Domains). A derived exemption matches by the
+// name as declared, never a resolved address, so a domain like this one
+// fronted by Cloudflare (a different IP on every lookup) is exempt without
+// ever needing a pin on one address. It is read on every gated call, so the
+// exemptions follow the configuration.
 func (m *Manager) targetGateEndpoints() []string {
 	var out []string
 	profiles, _ := m.pg.ListProfiles()
@@ -1139,6 +1146,11 @@ func (m *Manager) targetGateEndpoints() []string {
 	on, backend, _, _, _, searchProxy := m.WebSearch()
 	if on {
 		out = append(out, searchBackendEndpoints[backend])
+	}
+	if domains, _, err := m.pg.EnabledGlobalEgressEntries(); err == nil {
+		for _, d := range domains {
+			out = append(out, "https://"+d)
+		}
 	}
 	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
 }
