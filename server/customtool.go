@@ -164,6 +164,28 @@ type testToolReq struct {
 // pgTestCustomTool executes an exec spec once and returns its raw output + error
 // flag, so the editor can debug a tool before saving it. Per-kind timeouts still
 // apply from the exec spec (with defaults); the outer ceiling is a hard backstop.
+// testToolSandboxRunInfo is the sandbox egress context for a Test run call:
+// there is no task, so no per-task Task Scope applies, but the global egress
+// allowlist does (it is reachable from every task by definition). TaskID is a
+// non-empty placeholder only so agent.SandboxRunInfoFromContext reports this
+// as present; it names no real task row, so ResolveScope must not re-derive
+// it through the per-task lookup (taskSandboxRunInfoChecked would reject a
+// non-numeric id and fall back to an empty scope).
+func testToolSandboxRunInfo(pg *db.DB) agent.SandboxRunInfo {
+	info := agent.SandboxRunInfo{TaskID: "test-run"}
+	info.ResolveScope = func() ([]string, []string) {
+		if pg == nil {
+			return nil, nil
+		}
+		domains, cidrs, err := pg.EnabledGlobalEgressEntries()
+		if err != nil {
+			return nil, nil
+		}
+		return domains, cidrs
+	}
+	return info
+}
+
 func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -197,6 +219,12 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
+	// Test run has no task, so it carries no per-task Task Scope -- but the
+	// global egress allowlist is reachable from every task by definition, so
+	// it should be reachable here too (otherwise ARTEX_SANDBOX=required makes
+	// every http tool's Test run fail egress with an empty scope, even one
+	// pointed at the operator's own registered infrastructure).
+	ctx = agent.WithSandboxRunInfo(ctx, testToolSandboxRunInfo(pg))
 	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
 	// The agent hook never sees this call: the rules that guard a worker's
 	// command, script or request are evaluated here, on the text the endpoint is
