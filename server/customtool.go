@@ -508,6 +508,16 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 		if params == nil {
 			params = map[string]any{}
 		}
+		// The model already sees "Task: #<id>" in its own context and can type
+		// task_id into a {task_id} tool itself, but that is a copy it can get
+		// wrong or skip. TargetScope carries the authoritative task id for
+		// every real task run (and a retest/replay context), independent of
+		// ARTEX_SANDBOX, so supply it directly and override whatever the
+		// model sent -- a tool call mid-task has no legitimate reason to name
+		// a different task.
+		if ts, ok := intercept.TargetScopeFromContext(ctx); ok && ts.TaskID != "" {
+			params["task_id"] = ts.TaskID
+		}
 		switch kind {
 		case "command":
 			return s.runCommandTool(ctx, key, execRaw, params, tc)
