@@ -766,11 +766,6 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 			return agent.SandboxEgressPolicy(ctx)
 		}
 		sbPolicy = policyFn(ctx)
-		// TEMPORARY diagnostic for the jarvisapi global-allowlist incident: shows
-		// whether ctx carried SandboxRunInfo at all and the exact domain/CIDR
-		// list the policy ended up with. Remove once resolved.
-		_, hadInfo := agent.SandboxRunInfoFromContext(ctx)
-		slog.Info("[egress-debug] http tool check", "tool", key, "url", rawURL, "hadSandboxRunInfo", hadInfo, "taskID", sbPolicy.TaskID, "domains", sbPolicy.Domains, "cidrs", sbPolicy.CIDRs)
 		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
 			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
 		}
