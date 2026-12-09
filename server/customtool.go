@@ -173,15 +173,15 @@ type testToolReq struct {
 // non-numeric id and fall back to an empty scope).
 func testToolSandboxRunInfo(pg *db.DB) agent.SandboxRunInfo {
 	info := agent.SandboxRunInfo{TaskID: "test-run"}
-	info.ResolveScope = func() ([]string, []string) {
+	info.ResolveScope = func() ([]string, []string, []string) {
 		if pg == nil {
-			return nil, nil
+			return nil, nil, nil
 		}
 		domains, cidrs, err := pg.EnabledGlobalEgressEntries()
 		if err != nil {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return domains, cidrs
+		return domains, cidrs, domains
 	}
 	return info
 }

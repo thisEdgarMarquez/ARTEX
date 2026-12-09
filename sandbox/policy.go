@@ -136,6 +136,13 @@ type EgressPolicy struct {
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
+	// TrustedIPv6Domains lists domains (same suffix match as Domains) for
+	// which an IPv6 answer is accepted instead of categorically denied -- the
+	// global egress allowlist's entries, the operator's own registered
+	// infrastructure, as opposed to a pentest target domain discovered by the
+	// agent. Still subject to inDefaultDeniedPrefixes (loopback, link-local,
+	// unique-local, multicast, cloud metadata) and Never.
+	TrustedIPv6Domains []string
 
 	domainSet    map[string]struct{}
 	domainSetLen int
@@ -229,6 +236,36 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 	}
 	for _, suffix := range p.Domains {
 		if h == suffix || (len(h) > len(suffix) && h[len(h)-len(suffix)-1] == '.' && strings.HasSuffix(h, suffix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ipv6Trusted reports whether host matches an entry in TrustedIPv6Domains
+// (same suffix-match rule as domainAllowed; no domainSet fast path since this
+// list is normally short -- the operator's own registered infrastructure).
+func (p *EgressPolicy) ipv6Trusted(host string) bool {
+	h := toLowerFast(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" {
+		return false
+	}
+	for _, suffix := range p.TrustedIPv6Domains {
+		if h == suffix || (len(h) > len(suffix) && h[len(h)-len(suffix)-1] == '.' && strings.HasSuffix(h, suffix)) {
+			return true
+		}
+	}
+	return false
+}
+
+// inDefaultDeniedPrefixes reports whether addr falls in one of the specific
+// dangerous ranges (loopback, link-local, unique-local, multicast, cloud
+// metadata) defaultDeniedPrefixes lists -- the narrower check ipv6Trusted
+// callers use instead of isDefaultDeniedAddr's blanket "deny all IPv6".
+func inDefaultDeniedPrefixes(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	for _, pfx := range defaultDeniedPrefixes {
+		if pfx.Contains(addr) {
 			return true
 		}
 	}
@@ -342,9 +379,16 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 	if err != nil || len(addrs) == 0 {
 		return netip.Addr{}, fmt.Errorf("egress denied: dns lookup failed for %q: %v", h, err)
 	}
+	trustedIPv6 := p.ipv6Trusted(h)
 	for _, addr := range addrs {
 		addr = addr.Unmap()
 		if p.ipInScopeCIDR(addr) {
+			return addr, nil
+		}
+		if addr.Is6() && trustedIPv6 {
+			if inDefaultDeniedPrefixes(addr) || p.inNever(addr) {
+				continue
+			}
 			return addr, nil
 		}
 		if isDefaultDeniedAddr(addr) || p.inNever(addr) {
@@ -403,9 +447,11 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // ScopeCIDRs (blocking IMDS, loopback, RFC1918, and arbitrary non-scope IPs).
 // Domains must match ScopeDomains and must resolve, and every resolved address
 // must be allowed: a lookup error or an empty answer is a denial, and so is a
-// name answering a public address next to a private/IMDS/IPv6 one. CheckURL
-// pins nothing, and the connection may be made by someone else (a proxy, the
-// browser) that picks any of the answers.
+// name answering a public address next to a private/IMDS/IPv6 one -- unless
+// the domain is in TrustedIPv6Domains, where a non-private/metadata IPv6
+// answer is allowed instead of denied outright. CheckURL pins nothing, and
+// the connection may be made by someone else (a proxy, the browser) that
+// picks any of the answers.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
@@ -443,9 +489,19 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if len(addrs) == 0 {
 		return fmt.Errorf("egress denied: dns lookup for %q returned no addresses", host)
 	}
+	trustedIPv6 := p.ipv6Trusted(host)
 	for _, addr := range addrs {
 		addr = addr.Unmap()
-		if !p.ipInScopeCIDR(addr) && (isDefaultDeniedAddr(addr) || p.inNever(addr)) {
+		if p.ipInScopeCIDR(addr) {
+			continue
+		}
+		if addr.Is6() && trustedIPv6 {
+			if inDefaultDeniedPrefixes(addr) || p.inNever(addr) {
+				return fmt.Errorf("egress denied: %q resolved to disallowed/private/IPv6 address %s", host, addr)
+			}
+			continue
+		}
+		if isDefaultDeniedAddr(addr) || p.inNever(addr) {
 			return fmt.Errorf("egress denied: %q resolved to disallowed/private/IPv6 address %s", host, addr)
 		}
 	}

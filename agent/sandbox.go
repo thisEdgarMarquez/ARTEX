@@ -55,10 +55,16 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
-	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
-	// sandbox execution or policy check so operator scope approvals and
-	// revocations apply immediately inside an already-running intent or round.
-	ResolveScope func() (domains, cidrs []string)
+	// TrustedIPv6Domains lists ScopeDomains entries that came from the global
+	// egress allowlist (the operator's own registered infrastructure, not a
+	// pentest target): sandbox.EgressPolicy accepts a non-private/metadata
+	// IPv6 answer for these instead of denying all IPv6 outright.
+	TrustedIPv6Domains []string
+	// ResolveScope, when non-nil, refreshes ScopeDomains, ScopeCIDRs and
+	// TrustedIPv6Domains on each sandbox execution or policy check so operator
+	// scope approvals and revocations apply immediately inside an
+	// already-running intent or round.
+	ResolveScope func() (domains, cidrs, trustedIPv6 []string)
 }
 
 type sandboxCtxKey struct{}
@@ -81,16 +87,18 @@ func SandboxRunInfoFromContext(ctx context.Context) (SandboxRunInfo, bool) {
 }
 
 // ResolveSandboxRunInfo retrieves per-task sandbox metadata from ctx and, when
-// ResolveScope is set, refreshes ScopeDomains and ScopeCIDRs.
+// ResolveScope is set, refreshes ScopeDomains, ScopeCIDRs and
+// TrustedIPv6Domains.
 func ResolveSandboxRunInfo(ctx context.Context) (SandboxRunInfo, bool) {
 	v, ok := SandboxRunInfoFromContext(ctx)
 	if !ok {
 		return SandboxRunInfo{}, false
 	}
 	if v.ResolveScope != nil {
-		domains, cidrs := v.ResolveScope()
+		domains, cidrs, trustedIPv6 := v.ResolveScope()
 		v.ScopeDomains = domains
 		v.ScopeCIDRs = cidrs
+		v.TrustedIPv6Domains = trustedIPv6
 	}
 	return v, true
 }
@@ -228,6 +236,7 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
+	pol.TrustedIPv6Domains = info.TrustedIPv6Domains
 	return pol
 }
 
@@ -332,4 +341,3 @@ func (t *sandboxScopeWebFetchTool) Call(ctx context.Context, input json.RawMessa
 	}
 	return t.CoreTool.Call(ctx, input, tc)
 }
-

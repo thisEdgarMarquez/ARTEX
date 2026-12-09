@@ -43,9 +43,9 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 			return ctx, cleanup, fmt.Errorf("load retest egress scope: %w", err)
 		}
 		pg, dir := s.m.pg, s.m.dir
-		info.ResolveScope = func() ([]string, []string) {
+		info.ResolveScope = func() ([]string, []string, []string) {
 			fresh := taskSandboxRunInfo(pg, dir, srcTaskID)
-			return fresh.ScopeDomains, fresh.ScopeCIDRs
+			return fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.TrustedIPv6Domains
 		}
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)

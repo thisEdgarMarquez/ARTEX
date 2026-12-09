@@ -208,6 +208,11 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 		for _, v := range globalCIDRs {
 			addCIDR(v)
 		}
+		// These are the operator's own registered infrastructure, not a
+		// pentest target: an IPv6 answer for one of them is not categorically
+		// denied the way it is for an ordinary scope domain (see
+		// sandbox.EgressPolicy.TrustedIPv6Domains).
+		info.TrustedIPv6Domains = globalDoms
 	} else {
 		errs = append(errs, fmt.Errorf("global_egress_allowlist: %w", err))
 	}

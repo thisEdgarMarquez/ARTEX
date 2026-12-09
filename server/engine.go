@@ -220,9 +220,9 @@ func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Con
 	}
 	info := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
 	if pg != nil {
-		info.ResolveScope = func() ([]string, []string) {
+		info.ResolveScope = func() ([]string, []string, []string) {
 			fresh := taskSandboxRunInfo(pg, e.sandboxDataDir, taskID)
-			return fresh.ScopeDomains, fresh.ScopeCIDRs
+			return fresh.ScopeDomains, fresh.ScopeCIDRs, fresh.TrustedIPv6Domains
 		}
 	}
 	return agent.WithSandboxRunInfo(ctx, info)
