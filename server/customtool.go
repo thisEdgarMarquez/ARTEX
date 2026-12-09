@@ -225,6 +225,12 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	// every http tool's Test run fail egress with an empty scope, even one
 	// pointed at the operator's own registered infrastructure).
 	ctx = agent.WithSandboxRunInfo(ctx, testToolSandboxRunInfo(pg))
+	// Same placeholder as testToolSandboxRunInfo's TaskID: lets a {task_id}
+	// tool render something real in Test run (the auto-injection in
+	// buildCustomTool reads this, not a real task's row) without implying a
+	// gate scope -- Enabled stays nil, so the target gate stays off here
+	// exactly as it was before this carried any TargetScope at all.
+	ctx = intercept.WithTargetScope(ctx, intercept.TargetScope{TaskID: "test-run"})
 	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
 	// The agent hook never sees this call: the rules that guard a worker's
 	// command, script or request are evaluated here, on the text the endpoint is
